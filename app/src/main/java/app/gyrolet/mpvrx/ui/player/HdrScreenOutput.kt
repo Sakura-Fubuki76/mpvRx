@@ -79,7 +79,7 @@ enum class HdrScreenMode(
   companion object {
     val selectableModes = listOf(LINEAR_PASSTHROUGH, BT_2100_PQ, BT_2100_HLG, BT_2020, LINEAR)
 
-    /** HDR output starts in passthrough: modern phone screens show HDR well themselves. */
+    /** Initial mode when HDR output is explicitly enabled; output is off by default. */
     val defaultMode = LINEAR_PASSTHROUGH
 
     /**

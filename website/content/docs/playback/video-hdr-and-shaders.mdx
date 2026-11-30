@@ -15,9 +15,11 @@ If a video fails, stutters, or shows corruption, remove custom shaders and decod
 
 ## HDR pipelines
 
-mpvRx bundles the hdr-toys shaders its profiles use, and offers five high-level modes:
+HDR screen output is off by default. Enable it with the HDR screen output button in the player's
+right-edge control drawer; long-press the button to choose a mode. mpvRx bundles the hdr-toys
+shaders its profiles use, and offers five high-level modes:
 
-- Linear Passthrough (hdr-toys), the default: Astra tone maps each video to the screen's peak
+- Linear Passthrough (hdr-toys), the initial mode when enabled: Astra tone maps each video to the screen's peak
   brightness and sends it as PQ HDR, as hdr-toys recommends for HDR displays. Needs gpu-next with
   Vulkan; without them HDR output uses BT.2100 PQ.
 - BT.2100 PQ for HDR10-style sources
