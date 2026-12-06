@@ -137,7 +137,7 @@ class NetworkBrowserViewModel(
         .collectLatest { enabled ->
           Log.d("CloudBatch", "directory connection=${connection.id} files=${files.size} enabled=$enabled")
           cloudMetadata.scanStorage(connection, repository, enabled,
-            "true|true", force = forceStorageScan, validateDirectories = currentPath == "/")
+            "true|true", force = forceStorageScan, validateDirectories = false)
           cloudMetadata.cacheMissingMetadata(connection, files,
             app.gyrolet.mpvrx.domain.cloud.MetadataRequestPriority.FOREGROUND, enabled)
 
