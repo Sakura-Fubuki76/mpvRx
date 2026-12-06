@@ -24,7 +24,10 @@ data class CloudVideoMetadataEntity(
 @Entity(
   tableName = "cloud_directory_items",
   primaryKeys = ["connectionId", "parentPath", "path"],
-  indices = [Index(value = ["connectionId", "parentPath"])],
+  indices = [
+    Index(value = ["connectionId", "parentPath"]),
+    Index(value = ["connectionId", "path"]),
+  ],
 )
 data class CloudDirectoryItemEntity(
   val connectionId: Long,

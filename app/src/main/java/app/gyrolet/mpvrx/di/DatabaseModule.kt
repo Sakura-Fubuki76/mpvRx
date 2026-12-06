@@ -1056,6 +1056,13 @@ val MIGRATION_35_36 =
     }
   }
 
+val MIGRATION_36_37 =
+  object : Migration(36, 37) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+      db.execSQL("CREATE INDEX IF NOT EXISTS `index_cloud_directory_items_connectionId_path` ON `cloud_directory_items` (`connectionId`, `path`)")
+    }
+  }
+
 val DatabaseModule =
   module {
     single<Json> {
@@ -1107,6 +1114,7 @@ val DatabaseModule =
           MIGRATION_33_34,
           MIGRATION_34_35,
           MIGRATION_35_36,
+          MIGRATION_36_37,
         ).build()
     }
 

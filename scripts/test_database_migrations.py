@@ -70,13 +70,13 @@ class ForkDatabaseMigrationTest(unittest.TestCase):
         registration = self.source.split(".addMigrations(", 1)[1].split(").build()", 1)[0]
         registered = set(re.findall(r"MIGRATION_\d+_\d+", registration))
         self.assertTrue(registered <= set(names), registered - set(names))
-        for start, end in [(31, 32), (32, 33), (33, 34), (34, 35), (35, 36)]:
+        for start, end in [(31, 32), (32, 33), (33, 34), (34, 35), (35, 36), (36, 37)]:
             migration_body(self.source, start, end)
             self.assertEqual(registration.count(f"MIGRATION_{start}_{end},"), 1)
         self.assertNotIn("MIGRATION_31_34", registration)
         self.assertNotIn("MIGRATION_32_34", registration)
         version = int(re.search(r"\bversion\s*=\s*(\d+)", DATABASE.read_text(encoding="utf-8"))[1])
-        self.assertGreaterEqual(version, 36)
+        self.assertGreaterEqual(version, 37)
 
     def test_version_31_can_reach_new_audio_schema_without_skipping_fork_tables(self):
         db = self.new_version_31_database()
@@ -118,6 +118,37 @@ class ForkDatabaseMigrationTest(unittest.TestCase):
             foreign_keys = [db.execute(f"PRAGMA foreign_key_list(`{table}`)").fetchall() for db in databases.values()]
             self.assertEqual(foreign_keys[0], foreign_keys[1], table)
             indices = [sorted(db.execute(f"PRAGMA index_list(`{table}`)").fetchall()) for db in databases.values()]
+            self.assertEqual(indices[0], indices[1], table)
+
+    def test_migrated_schema_matches_rooms_exported_version_37(self):
+        schema_root = ROOT / "app/schemas/app.gyrolet.mpvrx.database.MpvRxDatabase"
+        schemas = {
+            version: json.loads((schema_root / f"{version}.json").read_text(encoding="utf-8"))["database"]
+            for version in [36, 37]
+        }
+        databases = {}
+        for version, schema in schemas.items():
+            db = sqlite3.connect(":memory:")
+            self.addCleanup(db.close)
+            for entity in schema["entities"]:
+                db.execute(entity["createSql"].replace("${TABLE_NAME}", entity["tableName"]))
+                for index in entity.get("indices", []):
+                    db.execute(index["createSql"].replace("${TABLE_NAME}", entity["tableName"]))
+            databases[version] = db
+        apply_static_sql(databases[36], self.source, 36, 37)
+        for table in sorted({entity["tableName"] for entity in schemas[37]["entities"]}):
+            columns = [
+                {row[1]: row[2:] for row in db.execute(f"PRAGMA table_info(`{table}`)")}
+                for db in databases.values()
+            ]
+            self.assertEqual(columns[0], columns[1], table)
+            indices = [
+                sorted(
+                    (row[1], row[2], [col[2] for col in db.execute(f"PRAGMA index_info(`{row[1]}`)")])
+                    for row in db.execute(f"PRAGMA index_list(`{table}`)")
+                )
+                for db in databases.values()
+            ]
             self.assertEqual(indices[0], indices[1], table)
 
     def test_existing_version_35_data_and_audio_pick_survive_upgrade(self):

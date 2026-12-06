@@ -89,6 +89,13 @@ class CloudDirectoryPersistenceTest {
     assertEquals(old, dao.getFolder(1, "/series"))
   }
 
+  @Test fun coalesceDurationRefreshFoldersDropsCoveredAncestorsAndDuplicates() {
+    val folders = app.gyrolet.mpvrx.repository.CloudMetadataRepository.coalesceDurationRefreshFolders(
+      listOf("/", "/anime", "/anime/s1", "/anime/s1", "/anime_other/ep", "/movies"),
+    )
+    assertEquals(listOf("/anime/s1", "/anime_other/ep", "/movies"), folders)
+  }
+
   private class MemoryDao : CloudMetadataDao() {
     private val folders = mutableMapOf<Pair<Long, String>, CloudFolderMetadataEntity>()
     private val items = mutableMapOf<Pair<Long, String>, CloudDirectoryItemEntity>()

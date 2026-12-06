@@ -59,6 +59,9 @@ class CloudMetadataRepository(
   private data class StorageScan(val revision: String, val job: kotlinx.coroutines.Job, var completedAt: Long = 0,
     val validatesDirectories: Boolean = false)
   private val storageScans = java.util.concurrent.ConcurrentHashMap<Long, StorageScan>()
+  private val durationRefreshLock = Any()
+  private val pendingDurationFolders = mutableMapOf<Long, MutableSet<String>>()
+  private val durationRefreshJobs = mutableMapOf<Long, kotlinx.coroutines.Job>()
 
   /** Survives directory navigation; starts at the connection root, not the visible folder. */
   @Synchronized
@@ -327,6 +330,7 @@ class CloudMetadataRepository(
       }
     }
     CloudTrace.event("batch.end", connection.id, detail = "priority=$priority processed=${done.get()} ready=${ready.get()} pending=${pending.size}")
+    flushFolderDurationRefreshes(connection.id)
     ready.get() == pending.size
   }
 
@@ -408,9 +412,59 @@ class CloudMetadataRepository(
       technical?.subtitleCodec.orEmpty(), if (technical != null) 1 else 0)
     if (technical != null) CloudTrace.event("metadata.technical", connectionId, normalized,
       "width=$width height=$height fps=${technical.fps} codec=${technical.videoCodec} subtitles=${technical.hasEmbeddedSubtitles}")
-    if (duration > 0) dao.refreshFolderDurations(connectionId, normalized, includeAncestors = true)
+    if (duration > 0) scheduleFolderDurationRefresh(connectionId, normalized)
+  }
+
+  private fun scheduleFolderDurationRefresh(connectionId: Long, filePath: String) {
+    val folder = filePath.substringBeforeLast('/').ifEmpty { "/" }
+    synchronized(durationRefreshLock) {
+      pendingDurationFolders.getOrPut(connectionId) { linkedSetOf() }.add(folder)
+      if (durationRefreshJobs[connectionId]?.isActive != true) {
+        startFolderDurationJobLocked(connectionId)
+      }
+    }
+  }
+
+  private fun startFolderDurationJobLocked(connectionId: Long) {
+    durationRefreshJobs[connectionId] = storageScope.launch {
+      try {
+        kotlinx.coroutines.delay(FOLDER_DURATION_COALESCE_MS)
+        flushFolderDurationRefreshes(connectionId)
+      } finally {
+        val self = currentCoroutineContext()[kotlinx.coroutines.Job]
+        synchronized(durationRefreshLock) {
+          if (durationRefreshJobs[connectionId] === self) durationRefreshJobs.remove(connectionId)
+          if (pendingDurationFolders[connectionId]?.isNotEmpty() == true && durationRefreshJobs[connectionId]?.isActive != true) {
+            startFolderDurationJobLocked(connectionId)
+          }
+        }
+      }
+    }
+  }
+
+  internal suspend fun flushFolderDurationRefreshes(connectionId: Long) {
+    while (true) {
+      val batch = synchronized(durationRefreshLock) {
+        pendingDurationFolders.remove(connectionId)?.toList().orEmpty()
+      }
+      if (batch.isEmpty()) break
+      for (folder in coalesceDurationRefreshFolders(batch)) {
+        dao.refreshFolderDurations(connectionId, folder, includeAncestors = true)
+      }
+    }
   }
 
   private fun CloudVideoMetadataEntity.matches(file: NetworkFile): Boolean =
     size == file.size && lastModified == file.lastModified
+
+  companion object {
+    private const val FOLDER_DURATION_COALESCE_MS = 1_500L
+
+    internal fun coalesceDurationRefreshFolders(folders: Collection<String>): List<String> {
+      val unique = folders.map { NetworkPath.from(it).value }.distinct()
+      return unique.filter { candidate ->
+        unique.none { other -> other != candidate && (candidate == "/" || other.startsWith("$candidate/")) }
+      }
+    }
+  }
 }
