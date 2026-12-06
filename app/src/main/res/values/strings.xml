@@ -3067,6 +3067,14 @@
     <string name="anime_more_actions">More actions</string>
     <string name="anime_synopsis_expand">Show more</string>
     <string name="anime_synopsis_collapse">Show less</string>
+    <string name="anime_random_pick">Random pick</string>
+    <string name="anime_shuffle_pick">Shuffle</string>
+    <string name="anime_filter_all">All</string>
+    <string name="anime_filter_watching">Watching</string>
+    <string name="anime_filter_unwatched">Unwatched</string>
+    <string name="anime_filter_top_rated">Top rated</string>
+    <string name="anime_filter_empty">No series match this filter.</string>
+    <string name="anime_filter_show_all">Show all</string>
   <string name="navbar_glow_title">Glass Glow</string>
   <string name="navbar_glow_summary">Show navbar rim lighting and touch glow</string>
   <string name="legacy_navigation_bar_title">Legacy navigation bar</string>

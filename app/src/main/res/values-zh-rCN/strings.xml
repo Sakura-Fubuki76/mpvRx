@@ -2613,6 +2613,14 @@
     <string name="anime_more_actions">更多操作</string>
     <string name="anime_synopsis_expand">展开简介</string>
     <string name="anime_synopsis_collapse">收起</string>
+    <string name="anime_random_pick">随机推荐</string>
+    <string name="anime_shuffle_pick">换一部</string>
+    <string name="anime_filter_all">全部</string>
+    <string name="anime_filter_watching">在看</string>
+    <string name="anime_filter_unwatched">未看</string>
+    <string name="anime_filter_top_rated">高分</string>
+    <string name="anime_filter_empty">当前筛选下暂无动画</string>
+    <string name="anime_filter_show_all">显示全部</string>
   <string name="navbar_glow_title">玻璃辉光</string>
   <string name="navbar_glow_summary">显示导航栏边缘光照和触摸辉光</string>
   <string name="legacy_navigation_bar_title">经典导航栏</string>

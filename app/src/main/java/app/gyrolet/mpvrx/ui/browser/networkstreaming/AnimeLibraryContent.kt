@@ -1,6 +1,12 @@
 package app.gyrolet.mpvrx.ui.browser.networkstreaming
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -14,10 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
@@ -41,6 +49,13 @@ import app.gyrolet.mpvrx.ui.icons.Icons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+
+private enum class AnimeLibraryFilter {
+  ALL,
+  WATCHING,
+  UNWATCHED,
+  TOP_RATED,
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -145,44 +160,299 @@ internal fun AnimeLibraryContent(
       identities.count { playback[it]?.hasBeenWatched == true } to identities.size
     }
   }
+  val hasPartialProgress = remember(episodeIdentities, playback) {
+    episodeIdentities.mapValues { (_, identities) ->
+      identities.any { (playback[it]?.lastPosition ?: 0) > 0 }
+    }
+  }
+  val recentOrder = remember(libraryGroups, snapshot.recentPaths) {
+    val rankByPath = snapshot.recentPaths.withIndex().associate { it.value to it.index }
+    libraryGroups.mapValues { (_, group) ->
+      group.files.minOfOrNull { rankByPath[it.path] ?: Int.MAX_VALUE } ?: Int.MAX_VALUE
+    }
+  }
   val retainedGridState = libraryGridState ?: rememberLazyGridState()
+  var activeFilter by rememberSaveable(connection.id, currentPath) { mutableStateOf(AnimeLibraryFilter.ALL) }
+  var recommendedKey by rememberSaveable(connection.id, currentPath) { mutableStateOf<String?>(null) }
+
   if (detailKey == null && visible.isNotEmpty()) PullToRefreshBox(isRefreshing = isRefreshing, onRefresh = { onRefresh(); anime.schedule(connection.id, allFiles, retryUnmatched = true) }, modifier = modifier.fillMaxSize()) {
-  val featured = visible.firstOrNull { it.key == snapshot.featuredKey }
-    ?: visible.firstOrNull { catalog.subjects[catalog.folders[it.key]?.subjectId]?.cover?.isNotBlank() == true }
-    ?: visible.firstOrNull()
-  val scrollLabels = remember(visible, catalog, libraryGroups, featured?.key, sortType) {
+  val recommendationPool = remember(visible, catalog) {
+    visible.filter { catalog.subjects[catalog.folders[it.key]?.subjectId]?.libraryCover?.isNotBlank() == true }
+      .ifEmpty { visible }
+  }
+  LaunchedEffect(recommendationPool) {
+    if (recommendationPool.isNotEmpty() && (recommendedKey == null || recommendationPool.none { it.key == recommendedKey })) {
+      recommendedKey = recommendationPool.random().key
+    }
+  }
+  val featured = recommendationPool.firstOrNull { it.key == recommendedKey } ?: recommendationPool.firstOrNull()
+  val watchingCount = remember(visible, watchedCounts, hasPartialProgress) {
+    visible.count { entry ->
+      val (watched, _) = watchedCounts[entry.key] ?: (0 to 0)
+      watched > 0 || hasPartialProgress[entry.key] == true
+    }
+  }
+  val filteredVisible = remember(visible, activeFilter, watchedCounts, hasPartialProgress, recentOrder, catalog) {
+    when (activeFilter) {
+      AnimeLibraryFilter.ALL -> visible
+      AnimeLibraryFilter.WATCHING -> visible.filter { entry ->
+        val (watched, _) = watchedCounts[entry.key] ?: (0 to 0)
+        watched > 0 || hasPartialProgress[entry.key] == true
+      }.sortedWith(compareBy<Map.Entry<String, List<NetworkFile>>> { entry ->
+        val (watched, total) = watchedCounts[entry.key] ?: (0 to 0)
+        // Put unfinished in-progress series ahead of completed ones, ordered by most recently played.
+        if (total > 0 && watched >= total) 1 else 0
+      }.thenBy { recentOrder[it.key] ?: Int.MAX_VALUE })
+      AnimeLibraryFilter.UNWATCHED -> visible.filter { entry ->
+        val (watched, _) = watchedCounts[entry.key] ?: (0 to 0)
+        watched == 0 && hasPartialProgress[entry.key] != true
+      }
+      AnimeLibraryFilter.TOP_RATED -> visible.filter { entry ->
+        (catalog.subjects[catalog.folders[entry.key]?.subjectId]?.score ?: 0.0) >= 7.5
+      }.sortedByDescending { entry ->
+        catalog.subjects[catalog.folders[entry.key]?.subjectId]?.score ?: 0.0
+      }
+    }
+  }
+  val showHeroBanner = featured != null && searchQuery.isBlank()
+  val scrollLabels = remember(filteredVisible, catalog, libraryGroups, featured?.key, showHeroBanner, sortType) {
     fun sortItem(key: String): AnimeSortItem {
       val subject = catalog.subjects[catalog.folders[key]?.subjectId]
       return AnimeSortItem(key, subject?.title ?: libraryGroups[key]?.query ?: key, subject?.date.orEmpty(), subject?.score ?: 0.0)
     }
-    animeFastScrollLabels(visible.map { sortItem(it.key) }, featured?.let { sortItem(it.key) }, sortType)
+    val base = animeFastScrollLabels(
+      filteredVisible.map { sortItem(it.key) },
+      featured?.takeIf { showHeroBanner }?.let { sortItem(it.key) },
+      sortType,
+    )
+    if (showHeroBanner && base.isNotEmpty()) listOf(base.first(), "") + base.drop(1)
+    else listOf("") + base
   }
+  val ratingGold = Color(0xFFFFCA28)
   LazyVerticalGrid(state = retainedGridState, columns = GridCells.Adaptive(145.dp), modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
-    horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-    if (featured != null) item(key = "anime-featured", span = { GridItemSpan(maxLineSpan) }) {
-      val subject = catalog.subjects[catalog.folders[featured.key]?.subjectId]
-      val featuredTitle = subject?.title ?: libraryGroups[featured.key]?.query.orEmpty()
-      Card(onClick = { onOpenDetails(featured.key, libraryGroups.getValue(featured.key).directory, featuredTitle) }, shape = RoundedCornerShape(24.dp)) {
-        Box(Modifier.fillMaxWidth().height(280.dp)) {
-            if (showPoster && subject != null) RemoteImage(subject.libraryCover, null, Modifier.fillMaxSize(), ContentScale.Crop, alpha = .25f)
-          Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.surfaceContainer, Color.Transparent))))
-          Row(Modifier.fillMaxSize().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-              Text(featuredTitle, style = MaterialTheme.typography.headlineSmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
-              val featuredFields = listOfNotNull(
-                subject?.date?.take(4)?.takeIf { it.isNotBlank() },
-                subject?.score?.takeIf { it > 0 }?.let { String.format(java.util.Locale.ROOT, "%.1f", it) },
-              ).joinToString("  ·  ")
-              if (featuredFields.isNotEmpty()) Text(featuredFields, style = MaterialTheme.typography.labelLarge)
-              Text(subject?.summary.orEmpty(), style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+    horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    if (featured != null && searchQuery.isBlank()) item(key = "anime-featured", span = { GridItemSpan(maxLineSpan) }) {
+      val shufflePick = {
+        val candidates = recommendationPool.filter { it.key != featured.key }
+        val next = candidates.randomOrNull() ?: recommendationPool.randomOrNull()
+        if (next != null) recommendedKey = next.key
+      }
+      Card(
+        onClick = {
+          val featuredSubject = catalog.subjects[catalog.folders[featured.key]?.subjectId]
+          val featuredTitle = featuredSubject?.title ?: libraryGroups[featured.key]?.query.orEmpty()
+          onOpenDetails(featured.key, libraryGroups.getValue(featured.key).directory, featuredTitle)
+        },
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+      ) {
+        AnimatedContent(
+          targetState = featured,
+          transitionSpec = { fadeIn(tween(280)) togetherWith fadeOut(tween(200)) },
+          label = "animeRandomFeaturedCard",
+        ) { picked ->
+          val subject = catalog.subjects[catalog.folders[picked.key]?.subjectId]
+          val featuredTitle = subject?.title ?: libraryGroups[picked.key]?.query.orEmpty()
+          val coverUrl = subject?.libraryCover.orEmpty()
+          val containerColor = MaterialTheme.colorScheme.surfaceContainer
+          Box(Modifier.fillMaxWidth().height(256.dp)) {
+            if (showPoster && coverUrl.isNotBlank()) {
+              AnimeBackdrop(coverUrl, Modifier.matchParentSize().scale(1.12f))
+              Box(
+                Modifier.matchParentSize().background(
+                  Brush.horizontalGradient(
+                    0f to containerColor.copy(alpha = 0.90f),
+                    0.55f to containerColor.copy(alpha = 0.68f),
+                    1f to containerColor.copy(alpha = 0.28f),
+                  ),
+                ),
+              )
             }
-            if (showPoster && subject != null) RemoteImage(subject.libraryCover, featuredTitle, Modifier.width(135.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(16.dp)), ContentScale.Crop)
+            Row(
+              modifier = Modifier.fillMaxSize().padding(18.dp),
+              horizontalArrangement = Arrangement.spacedBy(16.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                  Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                      Icon(
+                        Icons.RoundedFilled.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(13.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                      )
+                      Text(
+                        text = stringResource(R.string.anime_random_pick),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                      )
+                    }
+                  }
+                  Text(
+                    text = featuredTitle,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  val year = subject?.date?.take(4)?.takeIf { it.isNotBlank() }
+                  val score = subject?.score?.takeIf { it > 0 }
+                  if (year != null || score != null) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                      if (year != null) {
+                        Text(
+                          year,
+                          style = MaterialTheme.typography.labelMedium,
+                          color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.76f),
+                        )
+                      }
+                      if (year != null && score != null) {
+                        Text(
+                          "·",
+                          style = MaterialTheme.typography.labelMedium,
+                          color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.52f),
+                        )
+                      }
+                      if (score != null) {
+                        Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                          Icon(Icons.RoundedFilled.Star, contentDescription = null, modifier = Modifier.size(14.dp), tint = ratingGold)
+                          Text(
+                            String.format(java.util.Locale.ROOT, "%.1f", score),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                          )
+                        }
+                      }
+                    }
+                  }
+                  val summary = subject?.summary.orEmpty()
+                  if (summary.isNotBlank()) {
+                    Text(
+                      text = summary,
+                      style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                      color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f),
+                      maxLines = 3,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+                if (recommendationPool.size > 1) {
+                  Surface(
+                    onClick = shufflePick,
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.76f),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                  ) {
+                    Row(
+                      modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                      Icon(
+                        Icons.RoundedFilled.Shuffle,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                      )
+                      Text(
+                        text = stringResource(R.string.anime_shuffle_pick),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                      )
+                    }
+                  }
+                }
+              }
+              if (showPoster && coverUrl.isNotBlank()) {
+                Surface(
+                  shape = RoundedCornerShape(16.dp),
+                  shadowElevation = 8.dp,
+                  border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                ) {
+                  RemoteImage(
+                    url = coverUrl,
+                    contentDescription = featuredTitle,
+                    modifier = Modifier.width(126.dp).aspectRatio(2f / 3f),
+                    contentScale = ContentScale.Crop,
+                    fadeIn = true,
+                  )
+                }
+              }
+            }
           }
         }
       }
     }
-    items(visible, key = { it.key }) { (path, files) ->
+    item(key = "anime-filters", span = { GridItemSpan(maxLineSpan) }) {
+      val filters = listOf(
+        AnimeLibraryFilter.ALL to stringResource(R.string.anime_filter_all),
+        AnimeLibraryFilter.WATCHING to if (watchingCount > 0) {
+          "${stringResource(R.string.anime_filter_watching)} · $watchingCount"
+        } else {
+          stringResource(R.string.anime_filter_watching)
+        },
+        AnimeLibraryFilter.UNWATCHED to stringResource(R.string.anime_filter_unwatched),
+        AnimeLibraryFilter.TOP_RATED to stringResource(R.string.anime_filter_top_rated),
+      )
+      LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        items(filters, key = { it.first.name }) { (filter, label) ->
+          val selected = activeFilter == filter
+          FilterChip(
+            selected = selected,
+            onClick = { activeFilter = filter },
+            label = {
+              Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                  fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+              )
+            },
+            shape = RoundedCornerShape(50),
+          )
+        }
+      }
+    }
+    if (filteredVisible.isEmpty()) item(key = "anime-filter-empty", span = { GridItemSpan(maxLineSpan) }) {
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(
+          text = stringResource(R.string.anime_filter_empty),
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = { activeFilter = AnimeLibraryFilter.ALL }) {
+          Text(stringResource(R.string.anime_filter_show_all))
+        }
+      }
+    }
+    items(filteredVisible, key = { it.key }) { (path, files) ->
       val binding = catalog.folders[path]
       val subject = catalog.subjects[binding?.subjectId]
       val fallback = libraryGroups[path]?.query.orEmpty()
@@ -253,7 +523,7 @@ internal fun AnimeLibraryContent(
         color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
   }
-  if (visible.size >= 20) ExpressiveScrollBar(
+  if (filteredVisible.size >= 20) ExpressiveScrollBar(
     gridState = retainedGridState,
     dragLabelProvider = { index -> scrollLabels.getOrNull(index) },
     dragLabelSize = if (sortType == AnimeSortType.Year) 64.dp else 48.dp,
