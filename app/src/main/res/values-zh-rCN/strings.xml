@@ -2621,6 +2621,7 @@
     <string name="anime_filter_top_rated">高分</string>
     <string name="anime_filter_empty">当前筛选下暂无动画</string>
     <string name="anime_filter_show_all">显示全部</string>
+    <string name="anime_episode_count_short">%1$d 集</string>
   <string name="navbar_glow_title">玻璃辉光</string>
   <string name="navbar_glow_summary">显示导航栏边缘光照和触摸辉光</string>
   <string name="legacy_navigation_bar_title">经典导航栏</string>

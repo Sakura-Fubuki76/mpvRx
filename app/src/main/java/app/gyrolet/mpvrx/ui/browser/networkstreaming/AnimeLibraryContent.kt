@@ -457,43 +457,79 @@ internal fun AnimeLibraryContent(
       val subject = catalog.subjects[binding?.subjectId]
       val fallback = libraryGroups[path]?.query.orEmpty()
       val (watched, episodeCount) = watchedCounts[path] ?: (0 to 0)
+      val showProgressOverlay = showProgress && watched > 0
       Column(horizontalAlignment = if (centerTitles) Alignment.CenterHorizontally else Alignment.Start) {
-        Card(onClick = { onOpenDetails(path, libraryGroups.getValue(path).directory, subject?.title ?: fallback) }, shape = RoundedCornerShape(20.dp)) {
+        Card(
+          onClick = { onOpenDetails(path, libraryGroups.getValue(path).directory, subject?.title ?: fallback) },
+          shape = RoundedCornerShape(18.dp),
+          border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        ) {
           Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             if (showPoster && subject?.libraryCover?.isNotBlank() == true) {
               RemoteImage(subject.libraryCover, subject.title, Modifier.fillMaxSize(), ContentScale.Crop)
             } else {
               Text(fallback, Modifier.align(Alignment.Center).padding(20.dp), style = MaterialTheme.typography.titleMedium)
             }
-            Box(Modifier.fillMaxWidth().height(70.dp).align(Alignment.BottomCenter)
-              .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .75f)))))
             if (subject != null && subject.score > 0) {
-              Surface(Modifier.align(Alignment.TopEnd).padding(10.dp), color = Color.Black.copy(alpha = .55f), shape = RoundedCornerShape(10.dp)) {
-                Text(String.format(java.util.Locale.ROOT, "%.1f", subject.score), Modifier.padding(8.dp, 5.dp), color = Color.White,
-                  style = MaterialTheme.typography.labelLarge)
+              Surface(
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                color = Color.Black.copy(alpha = 0.62f),
+                shape = RoundedCornerShape(8.dp),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                  Icon(Icons.RoundedFilled.Star, contentDescription = null, modifier = Modifier.size(13.dp), tint = ratingGold)
+                  Text(
+                    String.format(java.util.Locale.ROOT, "%.1f", subject.score),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                  )
+                }
               }
             }
-            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (showCount) Surface(color = Color.Black.copy(alpha = .55f), shape = RoundedCornerShape(10.dp)) {
-                  Text(stringResource(R.string.anime_available_count, files.size), Modifier.padding(8.dp, 5.dp),
-                    color = Color.White, style = MaterialTheme.typography.labelMedium)
-                }
-                if (showProgress && watched > 0) Surface(color = Color.Black.copy(alpha = .55f), shape = RoundedCornerShape(10.dp)) {
-                  Text("$watched / $episodeCount", Modifier.padding(8.dp, 5.dp), color = Color.White,
-                    style = MaterialTheme.typography.labelMedium)
-                }
-              }
-              if (showProgress && watched > 0) LinearProgressIndicator(
-                progress = { (watched.toFloat() / episodeCount.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(3.dp), color = Color.White,
-                trackColor = Color.White.copy(alpha = .28f), gapSize = 0.dp, drawStopIndicator = {},
+            if (showProgressOverlay) {
+              Box(
+                Modifier
+                  .fillMaxWidth()
+                  .height(52.dp)
+                  .align(Alignment.BottomCenter)
+                  .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f)))),
               )
+              Column(
+                modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Surface(color = Color.Black.copy(alpha = 0.56f), shape = RoundedCornerShape(6.dp)) {
+                  Text(
+                    "$watched/$episodeCount",
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                  )
+                }
+                LinearProgressIndicator(
+                  progress = { (watched.toFloat() / episodeCount.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                  modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                  color = Color.White,
+                  trackColor = Color.White.copy(alpha = 0.28f),
+                  gapSize = 0.dp,
+                  drawStopIndicator = {},
+                )
+              }
             }
           }
         }
-        Text(subject?.title ?: fallback, Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall,
-          maxLines = if (fullName) Int.MAX_VALUE else 2, textAlign = if (centerTitles) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start, overflow = TextOverflow.Ellipsis)
+        Text(
+          text = subject?.title ?: fallback,
+          modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+          style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+          maxLines = if (fullName) Int.MAX_VALUE else 2,
+          textAlign = if (centerTitles) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
+          overflow = TextOverflow.Ellipsis,
+        )
         val matchLabel = when {
           subject != null -> subject.date.take(4)
           matchProgress.running && matchProgress.current == path -> stringResource(R.string.anime_matching)
@@ -501,8 +537,21 @@ internal fun AnimeLibraryContent(
           binding?.attemptedAt != null -> stringResource(R.string.anime_no_match)
           else -> stringResource(R.string.anime_unmatched)
         }
-        if (matchLabel.isNotBlank()) Text(matchLabel,
-          style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val subtitleLine = listOfNotNull(
+          matchLabel.takeIf { it.isNotBlank() },
+          if (showCount) stringResource(R.string.anime_episode_count_short, files.size) else null,
+        ).joinToString(" · ")
+        if (subtitleLine.isNotBlank()) {
+          Text(
+            text = subtitleLine,
+            modifier = Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = if (centerTitles) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
+          )
+        }
         if (showPath) Text(libraryGroups[path]?.directory.orEmpty(), style = MaterialTheme.typography.bodySmall,
           maxLines = if (fullName) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
         val totals = buildList {

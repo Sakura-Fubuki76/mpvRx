@@ -339,6 +339,7 @@ data class NetworkBrowserScreen(
         } else {
           BrowserTopBar(
             title = normalizedPath.segments.lastOrNull() ?: connectionName,
+            forceHeadlineSmall = isAnimeLibrary,
             isInSelectionMode = selectionManager.isInSelectionMode,
             selectedCount = selectedFiles.size,
             // Folders and playlist files are not selectable here, so the selectable media is the
