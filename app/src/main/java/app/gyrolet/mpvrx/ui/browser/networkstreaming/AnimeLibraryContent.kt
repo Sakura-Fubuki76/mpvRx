@@ -157,8 +157,15 @@ internal fun AnimeLibraryContent(
   // Structure work is independent of artwork/metadata updates. Never render an empty
   // asynchronous count map when this composition is recreated after a details page.
   val episodeIdentities = remember(libraryGroups, snapshot.playbackIdentities) {
-    libraryGroups.mapValues { (_, group) -> group.files.filterNot(::isAnimeExtraVideo)
-      .map { snapshot.playbackIdentities[it.path] } }
+    libraryGroups.mapValues { (_, group) ->
+      val mainFiles = group.files.filter { file ->
+        (file.path in group.regularPaths || animeSectionPath(group.directory, file).isEmpty()) &&
+          !isAnimeExtraVideo(file) &&
+          !parseAnimeFilename(file.name).special
+      }.ifEmpty { group.files.filterNot(::isAnimeExtraVideo) }
+        .ifEmpty { group.files }
+      mainFiles.map { snapshot.playbackIdentities[it.path] }
+    }
   }
   val watchedCounts = remember(episodeIdentities, playback) {
     episodeIdentities.mapValues { (_, identities) ->
@@ -574,7 +581,7 @@ internal fun AnimeLibraryContent(
         }
         val subtitleLine = listOfNotNull(
           matchLabel.takeIf { it.isNotBlank() },
-          if (showCount) stringResource(R.string.anime_episode_count_short, files.size) else null,
+          if (showCount && episodeCount > 0) stringResource(R.string.anime_episode_count_short, episodeCount) else null,
         ).joinToString(" · ")
         if (subtitleLine.isNotBlank()) {
           Text(
