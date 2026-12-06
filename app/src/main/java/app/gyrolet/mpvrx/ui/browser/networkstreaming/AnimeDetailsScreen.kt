@@ -30,6 +30,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeProgressive
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.presentation.Screen
@@ -166,129 +174,143 @@ data class AnimeDetailsScreen(
         }
       }
 
+      val hazeState = rememberHazeState()
       Box(Modifier.fillMaxSize().background(surface)) {
-        // A stationary layer reuses the cover cache; scrolling never recomputes a bitmap blur.
-        if (hasCoverHero && !cover.isNullOrBlank()) {
-          AnimeBackdrop(cover, Modifier.matchParentSize().scale(1.15f))
-          val dark = !surfaceIsLight
-          Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
-            surface.copy(alpha = if (dark) .22f else .20f),
-            surface.copy(alpha = if (dark) .52f else .42f),
-          ))))
-        }
-        connection?.let { server ->
-          AnimeLibraryContent(
-            server, "/", "",
-            onPlay = { file, queue -> model.playAnimeVideo(file, queue) },
-            onBrowse = { folder -> backstack.navigateTo(NetworkBrowserScreen(connectionId, connectionName, folder.path, showAnimeLibrary = false)) },
-            onRefresh = { model.loadFiles(forceStorageScan = true) },
-            detailKey = groupKey,
-            detailListState = detailListState,
-            onEditMatch = { editMatch = true },
-            onEditPoster = { editArtwork = false },
-            onEditLogo = { editArtwork = true },
-          )
+        Box(Modifier.fillMaxSize().hazeSource(hazeState)) {
+          // A stationary layer reuses the cover cache; scrolling never recomputes a bitmap blur.
+          if (hasCoverHero && !cover.isNullOrBlank()) {
+            AnimeBackdrop(cover, Modifier.matchParentSize().scale(1.15f))
+            val dark = !surfaceIsLight
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(
+              surface.copy(alpha = if (dark) .22f else .20f),
+              surface.copy(alpha = if (dark) .52f else .42f),
+            ))))
+          }
+          connection?.let { server ->
+            AnimeLibraryContent(
+              server, "/", "",
+              onPlay = { file, queue -> model.playAnimeVideo(file, queue) },
+              onBrowse = { folder -> backstack.navigateTo(NetworkBrowserScreen(connectionId, connectionName, folder.path, showAnimeLibrary = false)) },
+              onRefresh = { model.loadFiles(forceStorageScan = true) },
+              detailKey = groupKey,
+              detailListState = detailListState,
+              onEditMatch = { editMatch = true },
+              onEditPoster = { editArtwork = false },
+              onEditLogo = { editArtwork = true },
+            )
+          }
         }
 
-        // Scroll-aware top bar: transparent floating controls over the hero poster, fading
-        // into a frosted header with the title as the content scrolls under the status bar.
+        // Scroll-aware progressive blur header: seamless feathered blur over status bar and title
+        // without a hard bar edge or divider.
         val controlBg = Color.Black.copy(alpha = 0.42f * (1f - barAlpha))
         val controlTint = lerp(Color.White, MaterialTheme.colorScheme.onSurface, barAlpha)
-        Column(
+        Box(
           modifier = Modifier
             .align(Alignment.TopCenter)
-            .fillMaxWidth()
-            .background(surface.copy(alpha = barAlpha * 0.92f)),
+            .fillMaxWidth(),
         ) {
-          Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-          Box(
+          if (barAlpha > 0.01f) {
+            ProgressiveDetailsTopBackdrop(
+              state = hazeState,
+              surfaceColor = surface,
+              modifier = Modifier
+                .matchParentSize()
+                .alpha(barAlpha),
+            )
+          }
+          Column(
             modifier = Modifier
               .fillMaxWidth()
-              .height(56.dp)
-              .padding(horizontal = 8.dp),
+              .padding(bottom = 24.dp),
           ) {
-            IconButton(
-              onClick = { backstack.popSafely() },
+            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            Box(
               modifier = Modifier
-                .align(Alignment.CenterStart)
-                .background(controlBg, CircleShape),
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = 8.dp),
             ) {
-              Icon(Icons.RoundedFilled.ArrowBack, contentDescription = null, tint = controlTint)
-            }
-            Text(
-              text = title,
-              modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 56.dp)
-                .alpha(barAlpha),
-              style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-              color = MaterialTheme.colorScheme.onSurface,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Box(modifier = Modifier.align(Alignment.CenterEnd)) {
               IconButton(
-                onClick = { menuExpanded = true },
-                modifier = Modifier.background(controlBg, CircleShape),
+                onClick = { backstack.popSafely() },
+                modifier = Modifier
+                  .align(Alignment.CenterStart)
+                  .background(controlBg, CircleShape),
               ) {
-                Icon(
-                  Icons.RoundedFilled.MoreVert,
-                  contentDescription = stringResource(R.string.anime_more_actions),
-                  tint = controlTint,
-                )
+                Icon(Icons.RoundedFilled.ArrowBack, contentDescription = null, tint = controlTint)
               }
-              val menuItemCount = if (subject != null) 4 else 2
-              AppDropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-              ) {
-                AppDropdownMenuItem(
-                  text = { Text(stringResource(R.string.anime_browse_files)) },
-                  leadingIcon = { Icon(Icons.RoundedFilled.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                  index = 0,
-                  itemCount = menuItemCount,
-                  onClick = {
-                    menuExpanded = false
-                    backstack.navigateTo(NetworkBrowserScreen(connectionId, connectionName, directory, showAnimeLibrary = false))
-                  },
-                )
-                AppDropdownMenuItem(
-                  text = { Text(stringResource(R.string.anime_match_edit)) },
-                  leadingIcon = { Icon(Icons.RoundedFilled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                  index = 1,
-                  itemCount = menuItemCount,
-                  onClick = {
-                    menuExpanded = false
-                    editMatch = true
-                  },
-                )
-                if (subject != null) {
+              Text(
+                text = title,
+                modifier = Modifier
+                  .align(Alignment.Center)
+                  .padding(horizontal = 56.dp)
+                  .alpha(barAlpha),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                IconButton(
+                  onClick = { menuExpanded = true },
+                  modifier = Modifier.background(controlBg, CircleShape),
+                ) {
+                  Icon(
+                    Icons.RoundedFilled.MoreVert,
+                    contentDescription = stringResource(R.string.anime_more_actions),
+                    tint = controlTint,
+                  )
+                }
+                val menuItemCount = if (subject != null) 4 else 2
+                AppDropdownMenu(
+                  expanded = menuExpanded,
+                  onDismissRequest = { menuExpanded = false },
+                ) {
                   AppDropdownMenuItem(
-                    text = { Text(stringResource(R.string.anime_poster_match)) },
-                    leadingIcon = { Icon(Icons.RoundedFilled.Image, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                    index = 2,
+                    text = { Text(stringResource(R.string.anime_browse_files)) },
+                    leadingIcon = { Icon(Icons.RoundedFilled.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    index = 0,
                     itemCount = menuItemCount,
                     onClick = {
                       menuExpanded = false
-                      editArtwork = false
+                      backstack.navigateTo(NetworkBrowserScreen(connectionId, connectionName, directory, showAnimeLibrary = false))
                     },
                   )
                   AppDropdownMenuItem(
-                    text = { Text(stringResource(R.string.anime_logo_match)) },
-                    leadingIcon = { Icon(Icons.RoundedFilled.Title, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                    index = 3,
+                    text = { Text(stringResource(R.string.anime_match_edit)) },
+                    leadingIcon = { Icon(Icons.RoundedFilled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                    index = 1,
                     itemCount = menuItemCount,
                     onClick = {
                       menuExpanded = false
-                      editArtwork = true
+                      editMatch = true
                     },
                   )
+                  if (subject != null) {
+                    AppDropdownMenuItem(
+                      text = { Text(stringResource(R.string.anime_poster_match)) },
+                      leadingIcon = { Icon(Icons.RoundedFilled.Image, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                      index = 2,
+                      itemCount = menuItemCount,
+                      onClick = {
+                        menuExpanded = false
+                        editArtwork = false
+                      },
+                    )
+                    AppDropdownMenuItem(
+                      text = { Text(stringResource(R.string.anime_logo_match)) },
+                      leadingIcon = { Icon(Icons.RoundedFilled.Title, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                      index = 3,
+                      itemCount = menuItemCount,
+                      onClick = {
+                        menuExpanded = false
+                        editArtwork = true
+                      },
+                    )
+                  }
                 }
               }
             }
-          }
-          if (barAlpha > 0.02f) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = barAlpha * 0.45f))
           }
         }
       }
@@ -296,5 +318,42 @@ data class AnimeDetailsScreen(
       if (editMatch) AnimeMatchDialog(connectionId, groupKey, initialTitle,
         catalog.folders[groupKey]?.episodeOffset ?: 0, repository) { editMatch = false }
     }
+  }
+}
+
+@Composable
+private fun ProgressiveDetailsTopBackdrop(
+  state: HazeState,
+  surfaceColor: Color,
+  modifier: Modifier = Modifier,
+) {
+  BoxWithConstraints(modifier = modifier) {
+    val heightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+    val blurStyle = remember(surfaceColor, heightPx) {
+      HazeBlurStyle {
+        blurRadius(26.dp)
+        noiseFactor(0f)
+        backgroundColor(surfaceColor)
+        colorEffects(listOf(HazeColorEffect.tint(surfaceColor.copy(alpha = 0.22f))))
+        fallbackColorEffect(HazeColorEffect.tint(surfaceColor.copy(alpha = 0.80f)))
+        progressive(
+          HazeProgressive.verticalGradient(
+            startIntensity = 1f,
+            endIntensity = 0f,
+            startY = heightPx * 0.22f,
+            endY = heightPx,
+          ),
+        )
+        mask(
+          Brush.verticalGradient(
+            0f to Color.Black,
+            0.58f to Color.Black,
+            0.84f to Color.Black.copy(alpha = 0.45f),
+            1f to Color.Transparent,
+          ),
+        )
+      }
+    }
+    Box(Modifier.fillMaxSize().hazeBlur(input = HazeInput.Sources(state), style = blurStyle))
   }
 }
