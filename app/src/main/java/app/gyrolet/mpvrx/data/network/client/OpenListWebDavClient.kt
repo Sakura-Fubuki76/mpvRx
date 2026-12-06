@@ -34,6 +34,10 @@ class OpenListWebDavClient(
   private fun supported(): Boolean? = capabilities[connection.id]?.takeIf {
     it.revision == connection.copy(lastConnected = 0, name = "", autoConnect = false).hashCode() && (it.supported || System.currentTimeMillis() - it.checkedAt < 600_000)
   }?.supported
+  override suspend fun connectForStream(): Result<Unit> =
+    if (supported() == true) api.connectForStream() else connect()
+  override fun isConnected(): Boolean =
+    dav.isConnected() || (supported() == true && api.isConnected())
   override suspend fun listFiles(path: String): Result<List<app.gyrolet.mpvrx.domain.network.NetworkFile>> {
     return listFiles(path, false)
   }
@@ -69,6 +73,7 @@ class OpenListWebDavClient(
       if (size != null && size >= 0L) return result
     }
     app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("size.dav", connection.id, path)
+    if (!dav.isConnected()) dav.connect()
     return dav.getFileSize(path)
   }
   override suspend fun getFileStream(path: String, offset: Long): Result<java.io.InputStream> {

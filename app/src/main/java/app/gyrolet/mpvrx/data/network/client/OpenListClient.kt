@@ -61,6 +61,10 @@ class OpenListClient(
     listFiles("/").getOrThrow()
     connected = true
   }
+  override suspend fun connectForStream(): Result<Unit> {
+    connected = true
+    return Result.success(Unit)
+  }
   override suspend fun disconnect() { connected = false; token = null }
   override fun isConnected(): Boolean = connected
   override val supportsSearch: Boolean get() = true

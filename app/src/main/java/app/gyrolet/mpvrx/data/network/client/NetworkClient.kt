@@ -24,6 +24,12 @@ interface NetworkClient {
   suspend fun connect(): Result<Unit>
 
   /**
+   * Prepare the client for per-file streaming without an extra root probe when the protocol is
+   * stateless and already authenticated on demand.
+   */
+  suspend fun connectForStream(): Result<Unit> = connect()
+
+  /**
    * Disconnect from the server
    */
   suspend fun disconnect()

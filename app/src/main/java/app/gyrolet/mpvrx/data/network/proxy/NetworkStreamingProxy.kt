@@ -641,7 +641,7 @@ class NetworkStreamingProxy private constructor() :
             return@withLock Result.failure(error)
           }
         try {
-          candidate.connect().getOrThrow()
+          candidate.connectForStream().getOrThrow()
           if (streamInfo.closed) throw IOException("Network stream was unregistered during connection")
           streamInfo.client = candidate
           client = candidate
@@ -657,7 +657,7 @@ class NetworkStreamingProxy private constructor() :
         val existingClient = client
         if (!existingClient.isConnected()) {
           try {
-            existingClient.connect().getOrThrow()
+            existingClient.connectForStream().getOrThrow()
             if (streamInfo.closed) throw IOException("Network stream was unregistered during reconnection")
           } catch (cancellation: CancellationException) {
             throw cancellation

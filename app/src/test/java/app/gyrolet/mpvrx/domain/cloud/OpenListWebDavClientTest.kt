@@ -13,6 +13,9 @@ class OpenListWebDavClientTest {
   private class Fake(private val available: Boolean, private val size: Long = 100L) : NetworkClient {
     var failedDirectory: String? = null
     var timeoutDirectory: String? = null
+    var connects = 0
+    var streamConnects = 0
+    var connectedState = true
     var lists = 0
     var streams = 0
     var sizes = 0
@@ -20,9 +23,10 @@ class OpenListWebDavClientTest {
       sizes++
       return if (available) Result.success(size) else Result.failure(IllegalStateException("No API"))
     }
-    override suspend fun connect() = Result.success(Unit)
-    override suspend fun disconnect() {}
-    override fun isConnected() = true
+    override suspend fun connect(): Result<Unit> { connects++; connectedState = true; return Result.success(Unit) }
+    override suspend fun connectForStream(): Result<Unit> { streamConnects++; connectedState = true; return Result.success(Unit) }
+    override suspend fun disconnect() { connectedState = false }
+    override fun isConnected() = connectedState
     override suspend fun listFiles(path: String): Result<List<NetworkFile>> {
       lists++
       if (path == timeoutDirectory) return Result.failure(java.net.SocketTimeoutException("timed out"))
@@ -100,5 +104,17 @@ class OpenListWebDavClientTest {
     assertTrue(result.isFailure)
     assertTrue(result.exceptionOrNull() is java.net.SocketTimeoutException)
     assertEquals(0, dav.lists)
+  }
+
+  @Test fun connectForStreamSkipsDavConnectOnceOpenListIsIdentified() = runBlocking {
+    val dav = Fake(true).apply { connectedState = false }
+    val api = Fake(true).apply { connectedState = false }
+    val conn = connection(80)
+    OpenListWebDavClient(conn, dav, api).listFiles("/").getOrThrow()
+    val proxyClient = OpenListWebDavClient(conn, dav, api)
+    assertTrue(proxyClient.connectForStream().isSuccess)
+    assertTrue(proxyClient.isConnected())
+    assertEquals(0, dav.connects)
+    assertEquals(1, api.streamConnects)
   }
 }
