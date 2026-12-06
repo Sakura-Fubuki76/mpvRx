@@ -155,8 +155,9 @@ lint/tmp/
 # Profiling
 # =========================
 *.hprof
-# Legacy graft-map cache. Trail's current cache is ignored by .trail/.gitignore.
+# Legacy graft-map cache and local Trail index/learnings.
 graft/
+.trail/
 # Local development notes are not release sources.
 /docs/
 /计划.md
