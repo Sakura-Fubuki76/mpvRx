@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -26,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
@@ -238,14 +238,20 @@ internal fun AnimeLibraryContent(
         val next = candidates.randomOrNull() ?: recommendationPool.randomOrNull()
         if (next != null) recommendedKey = next.key
       }
+      val heroShape = RoundedCornerShape(24.dp)
       Card(
         onClick = {
           val featuredSubject = catalog.subjects[catalog.folders[featured.key]?.subjectId]
           val featuredTitle = featuredSubject?.title ?: libraryGroups[featured.key]?.query.orEmpty()
           onOpenDetails(featured.key, libraryGroups.getValue(featured.key).directory, featuredTitle)
         },
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)),
+        modifier = Modifier.shadow(
+          elevation = 10.dp,
+          shape = heroShape,
+          ambientColor = Color.Black.copy(alpha = 0.16f),
+          spotColor = Color.Black.copy(alpha = 0.22f),
+        ),
+        shape = heroShape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
       ) {
         AnimatedContent(
@@ -360,8 +366,8 @@ internal fun AnimeLibraryContent(
                   Surface(
                     onClick = shufflePick,
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.76f),
-                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                    shadowElevation = 2.dp,
                   ) {
                     Row(
                       modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -384,10 +390,15 @@ internal fun AnimeLibraryContent(
                 }
               }
               if (showPoster && coverUrl.isNotBlank()) {
+                val heroPosterShape = RoundedCornerShape(16.dp)
                 Surface(
-                  shape = RoundedCornerShape(16.dp),
-                  shadowElevation = 8.dp,
-                  border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                  modifier = Modifier.shadow(
+                    elevation = 10.dp,
+                    shape = heroPosterShape,
+                    ambientColor = Color.Black.copy(alpha = 0.20f),
+                    spotColor = Color.Black.copy(alpha = 0.28f),
+                  ),
+                  shape = heroPosterShape,
                 ) {
                   RemoteImage(
                     url = coverUrl,
@@ -458,11 +469,17 @@ internal fun AnimeLibraryContent(
       val fallback = libraryGroups[path]?.query.orEmpty()
       val (watched, episodeCount) = watchedCounts[path] ?: (0 to 0)
       val showProgressOverlay = showProgress && watched > 0
+      val posterShape = RoundedCornerShape(18.dp)
       Column(horizontalAlignment = if (centerTitles) Alignment.CenterHorizontally else Alignment.Start) {
         Card(
           onClick = { onOpenDetails(path, libraryGroups.getValue(path).directory, subject?.title ?: fallback) },
-          shape = RoundedCornerShape(18.dp),
-          border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+          modifier = Modifier.shadow(
+            elevation = 6.dp,
+            shape = posterShape,
+            ambientColor = Color.Black.copy(alpha = 0.16f),
+            spotColor = Color.Black.copy(alpha = 0.24f),
+          ),
+          shape = posterShape,
         ) {
           Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             if (showPoster && subject?.libraryCover?.isNotBlank() == true) {
