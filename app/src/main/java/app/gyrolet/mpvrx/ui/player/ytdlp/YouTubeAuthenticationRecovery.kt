@@ -1,10 +1,9 @@
-/* SPDX-License-Identifier: AGPL-3.0-or-later */
+// SPDX-License-Identifier: AGPL-3.0-or-later
 package app.gyrolet.mpvrx.ui.player.ytdlp
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
-import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -37,12 +36,12 @@ import app.gyrolet.mpvrx.presentation.components.AppAlertDialog
 import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton
 import app.gyrolet.mpvrx.ui.player.PlaybackPhase
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
-import app.gyrolet.mpvrx.ui.utils.currentMpvConfigOverrideOptions
-import java.io.IOException
+import app.gyrolet.mpvrx.utils.logging.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import java.io.IOException
 
 @Composable
 internal fun YouTubeAuthenticationRecovery(onRetry: (Long) -> Boolean) {
@@ -50,9 +49,12 @@ internal fun YouTubeAuthenticationRecovery(onRetry: (Long) -> Boolean) {
   val session by PlaybackSession.state.collectAsStateWithLifecycle()
   var dismissedGeneration by rememberSaveable { mutableLongStateOf(-1L) }
   var busy by remember(session.generation) { mutableStateOf(false) }
-  if (session.phase != PlaybackPhase.ERROR || !session.youtubeAuthenticationRequired ||
+  if (session.phase != PlaybackPhase.ERROR ||
+    !session.youtubeAuthenticationRequired ||
     dismissedGeneration == session.generation
-  ) return
+  ) {
+    return
+  }
 
   AppAlertDialog(
     onDismissRequest = { if (!busy) dismissedGeneration = session.generation },
@@ -92,10 +94,6 @@ internal fun YtdlpCookieControls(
   val scope = rememberCoroutineScope()
   val preferences = koinInject<YtdlPreferences>()
   val configuredFile by preferences.cookiesFile.collectAsState()
-  val rawOptions by preferences.customRawOptions.collectAsState()
-  val ownedOptions = currentMpvConfigOverrideOptions()
-  val cookiesOverridden =
-    "ytdl-raw-options" in ownedOptions || YtdlpCookies.hasCookieOptionOverride(rawOptions)
   var busy by remember { mutableStateOf(false) }
   var operationError by remember { mutableStateOf<String?>(null) }
 
@@ -145,16 +143,9 @@ internal fun YtdlpCookieControls(
         style = MaterialTheme.typography.labelMedium,
       )
     }
-    if (cookiesOverridden) {
-      Text(
-        stringResource(R.string.ytdlp_cookies_config_owned),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.error,
-      )
-    }
     Button(
       modifier = Modifier.fillMaxWidth(),
-      enabled = !busy && !cookiesOverridden,
+      enabled = !busy,
       onClick = {
         operationError = null
         try {

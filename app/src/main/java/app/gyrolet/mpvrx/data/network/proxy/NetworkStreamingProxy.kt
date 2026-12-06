@@ -9,7 +9,7 @@
 
 package app.gyrolet.mpvrx.data.network.proxy
 
-import android.util.Log
+import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.data.network.client.NetworkClient
 import app.gyrolet.mpvrx.data.network.client.NetworkMimeTypes
 import app.gyrolet.mpvrx.domain.network.NetworkConnection

@@ -12,7 +12,7 @@ package app.gyrolet.mpvrx.ui.browser.networkstreaming
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
-import android.util.Log
+import app.gyrolet.mpvrx.utils.logging.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope

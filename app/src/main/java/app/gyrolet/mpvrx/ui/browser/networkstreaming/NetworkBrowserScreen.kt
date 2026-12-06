@@ -84,8 +84,8 @@ import app.gyrolet.mpvrx.preferences.NetworkFolderBookmark
 import app.gyrolet.mpvrx.preferences.NetworkSortType
 import app.gyrolet.mpvrx.preferences.SortOrder
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.presentation.Screen
 import app.gyrolet.mpvrx.presentation.components.pullrefresh.PullRefreshBox
+import app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight
 import app.gyrolet.mpvrx.ui.browser.cards.NetworkFolderCard
 import app.gyrolet.mpvrx.ui.browser.cards.MediaSelectionListGap
 import app.gyrolet.mpvrx.ui.browser.cards.MediaSelectionGridGap
@@ -94,6 +94,7 @@ import app.gyrolet.mpvrx.ui.browser.cards.NetworkVideoCard
 import app.gyrolet.mpvrx.ui.browser.cards.mediaSelectionNeighbors
 import app.gyrolet.mpvrx.ui.imageviewer.ImageViewerItem
 import app.gyrolet.mpvrx.ui.imageviewer.ImageViewerScreen
+import app.gyrolet.mpvrx.ui.browser.components.BrowserBottomActionButton
 import app.gyrolet.mpvrx.ui.browser.components.BrowserTopBar
 import app.gyrolet.mpvrx.ui.browser.components.ExpressiveScrollBar
 import app.gyrolet.mpvrx.ui.browser.components.NetworkMediaType
@@ -104,6 +105,7 @@ import app.gyrolet.mpvrx.ui.theme.onWallpaper
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import app.gyrolet.mpvrx.ui.browser.dialogs.PlaylistAddCandidate
+import app.gyrolet.mpvrx.ui.browser.fab.FabPlacement
 import app.gyrolet.mpvrx.ui.browser.playlist.PlaylistDetailScreen
 import app.gyrolet.mpvrx.ui.browser.selection.rememberSelectionManager
 import app.gyrolet.mpvrx.ui.browser.states.EmptyState
@@ -111,6 +113,7 @@ import app.gyrolet.mpvrx.ui.components.InlineSearchBar
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.preferences.PreferencesScreen
+import app.gyrolet.mpvrx.ui.utils.BottomOverlayAwareScreen
 import app.gyrolet.mpvrx.ui.utils.LocalBackStack
 import app.gyrolet.mpvrx.ui.utils.navigateTo
 import app.gyrolet.mpvrx.ui.utils.popSafely
@@ -136,7 +139,7 @@ data class NetworkBrowserScreen(
   val targetPlaylistId: Int? = null,
   /** Media type of the target playlist; decides what the picker may offer. Null outside picker use. */
   val targetPlaylistIsAudio: Boolean? = null,
-) : Screen {
+) : BottomOverlayAwareScreen {
   @OptIn(ExperimentalMaterial3Api::class)
   @Composable
   override fun Content() {
@@ -297,14 +300,13 @@ data class NetworkBrowserScreen(
       }
     }
 
-    BackHandler {
-      when {
-        isSearching -> {
-          isSearching = false
-          searchQuery = ""
-        }
-        selectionManager.isInSelectionMode -> selectionManager.clear()
-        else -> backstack.popSafely()
+    // Leaving the screen is the navigation host's Back, so the gesture can preview it.
+    BackHandler(enabled = isSearching || selectionManager.isInSelectionMode) {
+      if (isSearching) {
+        isSearching = false
+        searchQuery = ""
+      } else {
+        selectionManager.clear()
       }
     }
 
@@ -324,7 +326,9 @@ data class NetworkBrowserScreen(
       label = "animeLibraryTopBlurAlpha",
     )
 
+    val hasBottomAction = selectedFiles.isNotEmpty()
     Scaffold(
+      contentWindowInsets = FabPlacement.scaffoldInsets(),
       containerColor = app.gyrolet.mpvrx.ui.theme.wallpaperAwareBackgroundColor(),
       topBar = {
         val renderTopBar: @Composable () -> Unit = {
@@ -460,16 +464,9 @@ data class NetworkBrowserScreen(
         }
       },
       bottomBar = {
-        if (selectedFiles.isNotEmpty()) {
-          Surface(tonalElevation = 3.dp) {
-            Button(
-              onClick = {
-                if (isPickerMode) addSelectedToPlaylist() else addToPlaylistDialogOpen.value = true
-              },
-              modifier = Modifier.fillMaxWidth().padding(16.dp),
-            ) {
-              Text(stringResource(R.string.playlist_add_videos_button, selectedFiles.size))
-            }
+        if (hasBottomAction) {
+          BrowserBottomActionButton(stringResource(R.string.playlist_add_videos_button, selectedFiles.size)) {
+            if (isPickerMode) addSelectedToPlaylist() else addToPlaylistDialogOpen.value = true
           }
         }
       },
@@ -502,6 +499,7 @@ data class NetworkBrowserScreen(
         // Upstream added the manual-grid columns; the picker keeps overriding include-audio.
         includeAudio = targetPlaylistIsAudio ?: showAudio,
         searchQuery = if (indexResults != null) "" else searchQuery,
+        bottomClearance = if (hasBottomAction) 0.dp else LocalNavigationBarHeight.current,
         onRefresh = { viewModel.loadFiles(forceStorageScan = true) },
         preserveServerOrder = orderedDlnaFolder,
         onFolderClick = { folder ->
@@ -663,6 +661,7 @@ private fun NetworkBrowserContent(
   includeAudio: Boolean,
   preserveServerOrder: Boolean,
   searchQuery: String,
+  bottomClearance: Dp,
   onRefresh: suspend () -> Unit,
   onFolderClick: (NetworkFile) -> Unit,
   onVideoClick: (NetworkFile) -> Unit,
@@ -825,13 +824,7 @@ private fun NetworkBrowserContent(
               addAll(images.map { it.name })
             }
           }
-        val navigationBarHeight = app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight.current
-        Box(
-          modifier =
-            Modifier
-              .fillMaxSize()
-              .padding(bottom = navigationBarHeight),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
           val folderHeaderText = stringResource(R.string.pref_folders_title)
 
           if (isGrid) {
@@ -844,7 +837,7 @@ private fun NetworkBrowserContent(
                   start = 8.dp,
                   end = 8.dp,
                   top = 8.dp,
-                  bottom = navigationBarHeight,
+                  bottom = bottomClearance,
                 ),
               horizontalArrangement = Arrangement.spacedBy(MediaSelectionGridGap),
               verticalArrangement = Arrangement.spacedBy(MediaSelectionGridGap),
@@ -896,7 +889,7 @@ private fun NetworkBrowserContent(
                   start = 8.dp,
                   end = 8.dp,
                   top = 8.dp,
-                  bottom = navigationBarHeight,
+                  bottom = bottomClearance,
                 ),
             ) {
               browserSection(folders, folderHeaderText, topPadding = 8.dp) { folder ->
@@ -948,7 +941,7 @@ private fun NetworkBrowserContent(
               modifier =
                 Modifier
                   .align(Alignment.CenterEnd)
-                  .padding(end = 4.dp)
+                  .padding(end = 4.dp, bottom = bottomClearance)
                   .graphicsLayer { alpha = scrollbarAlpha },
             )
           }

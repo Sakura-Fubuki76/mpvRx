@@ -23,16 +23,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,8 +55,9 @@ import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.presentation.components.LiquidGlassBackdrop
 import app.gyrolet.mpvrx.presentation.components.LiquidGlassEditingBarSurface
 import app.gyrolet.mpvrx.presentation.components.rememberLiquidGlassBackdrop
-import app.gyrolet.mpvrx.ui.icons.AppIcon
+import app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight
 import app.gyrolet.mpvrx.ui.browser.NavigationBarState
+import app.gyrolet.mpvrx.ui.icons.AppIcon
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
@@ -65,6 +69,25 @@ internal fun rememberBrowserBottomBarBackdrop(): LiquidGlassBackdrop? {
   val preferences = koinInject<AppearancePreferences>()
   val enabled by preferences.liquidGlassEnabled.collectAsState()
   return rememberLiquidGlassBackdrop().takeIf { enabled }
+}
+
+/** For a Scaffold bottom bar: its measured height reserves the action and overlay space together. */
+@Composable
+internal fun BrowserBottomActionButton(
+  label: String,
+  onClick: () -> Unit,
+) {
+  Surface(
+    modifier =
+      Modifier
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+        .padding(bottom = LocalNavigationBarHeight.current),
+    tonalElevation = 3.dp,
+  ) {
+    Button(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+      Text(label)
+    }
+  }
 }
 
 private data class BarLayoutParams(
@@ -118,7 +141,9 @@ fun BrowserBottomBar(
   val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
   val reducedMotion = AppMotion.shouldReduceMotion()
   val density = LocalDensity.current
-  val haptics = app.gyrolet.mpvrx.ui.utils.rememberAppHaptics()
+  val haptics =
+    app.gyrolet.mpvrx.ui.utils
+      .rememberAppHaptics()
   val entranceOffset = with(LocalDensity.current) { 12.dp.roundToPx() }
 
   var lastShowCopy by remember { mutableStateOf(showCopy) }
@@ -173,7 +198,11 @@ fun BrowserBottomBar(
               stiffness = AppMotion.Spatial.ExpressiveDp.stiffness,
             ),
           initialOffsetY = { entranceOffset },
-        ) + fadeIn(androidx.compose.animation.core.tween(180))
+        ) +
+          fadeIn(
+            androidx.compose.animation.core
+              .tween(180),
+          )
       },
     exit =
       if (reducedMotion) {
@@ -186,7 +215,11 @@ fun BrowserBottomBar(
               stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
             ),
           targetOffsetY = { entranceOffset },
-        ) + fadeOut(androidx.compose.animation.core.tween(120))
+        ) +
+          fadeOut(
+            androidx.compose.animation.core
+              .tween(120),
+          )
       },
   ) {
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -303,8 +336,7 @@ fun BrowserBottomBar(
                   if (isSelectionMode) {
                     NavigationBarState.selectionBarHeight = with(density) { size.height.toDp() }
                   }
-                }
-                .horizontalScroll(rememberScrollState())
+                }.horizontalScroll(rememberScrollState())
                 .padding(
                   horizontal = layoutParams.rowPaddingHorizontal,
                   vertical = layoutParams.rowPaddingVertical,

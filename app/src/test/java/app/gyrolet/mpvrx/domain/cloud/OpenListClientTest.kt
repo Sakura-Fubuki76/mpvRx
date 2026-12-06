@@ -116,19 +116,24 @@ class OpenListClientTest {
 
   @Test fun cancellingListFilesCancelsUnderlyingHttpCall() = runBlocking {
     val entered = CompletableDeferred<Unit>()
+    val exited = CompletableDeferred<Unit>()
     val cancelled = AtomicBoolean(false)
     val http = OkHttpClient.Builder().addInterceptor { chain ->
       val call = chain.call()
       entered.complete(Unit)
-      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-      while (!call.isCanceled() && System.nanoTime() < deadline) {
-        try {
-          Thread.sleep(10)
-        } catch (_: InterruptedException) {
-          // Blocking sockets ignore thread interrupts; only OkHttp Call.cancel() aborts them.
+      try {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (!call.isCanceled() && System.nanoTime() < deadline) {
+          try {
+            Thread.sleep(10)
+          } catch (_: InterruptedException) {
+            // Blocking sockets ignore thread interrupts; only OkHttp Call.cancel() aborts them.
+          }
         }
+        cancelled.set(call.isCanceled())
+      } finally {
+        exited.complete(Unit)
       }
-      cancelled.set(call.isCanceled())
       throw java.io.IOException("Canceled")
     }.build()
     val client = OpenListClient(connection.copy(isAnonymous = true), http)
@@ -136,6 +141,7 @@ class OpenListClientTest {
     withTimeout(3_000) { entered.await() }
     job.cancel()
     withTimeout(3_000) { job.join() }
+    withTimeout(3_000) { exited.await() }
     assertTrue(job.isCancelled)
     assertTrue(cancelled.get())
   }

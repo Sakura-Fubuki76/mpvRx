@@ -4,8 +4,8 @@
 
 package app.gyrolet.mpvrx.domain.torrent
 
-import android.util.Log
 import app.gyrolet.mpvrx.data.network.proxy.HttpByteRange
+import app.gyrolet.mpvrx.utils.logging.Log
 import fi.iki.elonen.NanoHTTPD
 import org.libtorrent4j.Priority
 import org.libtorrent4j.TorrentHandle
@@ -62,7 +62,11 @@ class TorrentProxyServer(
 
   override fun serve(session: IHTTPSession): Response {
     onActivity()
-    if (session.uri != route) return textResponse(Response.Status.NOT_FOUND, "Stream not found", session.method == Method.HEAD)
+    if (session.uri !=
+      route
+    ) {
+      return textResponse(Response.Status.NOT_FOUND, "Stream not found", session.method == Method.HEAD)
+    }
     if (session.method != Method.GET && session.method != Method.HEAD) {
       return textResponse(Response.Status.METHOD_NOT_ALLOWED, "Method not allowed", false).apply {
         addHeader("Allow", "GET, HEAD")
@@ -140,7 +144,7 @@ class TorrentProxyServer(
 
   override fun close() {
     super.stop()
-    openStreams.toList().forEach { runCatching { it.close() } }
+    openStreams.toList().forEach { val _ = runCatching { it.close() } }
     openStreams.clear()
   }
 
@@ -255,7 +259,7 @@ class TorrentProxyServer(
     override fun close() {
       if (closed) return
       closed = true
-      runCatching { input?.close() }
+      val _ = runCatching { input?.close() }
       input = null
       onClosed(this)
     }

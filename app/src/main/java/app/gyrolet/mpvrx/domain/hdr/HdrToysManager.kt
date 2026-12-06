@@ -10,7 +10,7 @@
 package app.gyrolet.mpvrx.domain.hdr
 
 import android.content.Context
-import android.util.Log
+import app.gyrolet.mpvrx.utils.logging.Log
 import java.io.File
 import java.io.FileOutputStream
 
@@ -86,23 +86,24 @@ class HdrToysManager(
       .toList()
       .asReversed()
       .forEach { shaderPath ->
-        runCatching { shaderRuntime.command("change-list", "glsl-shaders", "remove", shaderPath) }
+        val _ = runCatching { shaderRuntime.command("change-list", "glsl-shaders", "remove", shaderPath) }
       }
     HdrToysProfile.allShaderPaths.forEach { relPath ->
       val absolutePath = File(shadersRoot, relPath).absolutePath
-      runCatching { shaderRuntime.command("change-list", "glsl-shaders", "remove", absolutePath) }
+      val _ = runCatching { shaderRuntime.command("change-list", "glsl-shaders", "remove", absolutePath) }
     }
-    runCatching {
-      val activeShaders = shaderRuntime.getPropertyString("glsl-shaders")
-      if (!activeShaders.isNullOrEmpty()) {
-        val remaining =
-          activeShaders
-            .split(":")
-            .map { it.trim() }
-            .filter { path -> path.isNotEmpty() && !path.contains("hdr-toys") }
-        shaderRuntime.setPropertyString("glsl-shaders", remaining.joinToString(":"))
+    val _ =
+      runCatching {
+        val activeShaders = shaderRuntime.getPropertyString("glsl-shaders")
+        if (!activeShaders.isNullOrEmpty()) {
+          val remaining =
+            activeShaders
+              .split(":")
+              .map { it.trim() }
+              .filter { path -> path.isNotEmpty() && !path.contains("hdr-toys") }
+          shaderRuntime.setPropertyString("glsl-shaders", remaining.joinToString(":"))
+        }
       }
-    }
   }
 
   private fun requiredShadersExist(): Boolean =

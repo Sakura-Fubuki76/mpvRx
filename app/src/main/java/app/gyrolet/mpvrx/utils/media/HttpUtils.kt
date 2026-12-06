@@ -10,7 +10,7 @@
 package app.gyrolet.mpvrx.utils.media
 
 import android.net.Uri
-import android.util.Log
+import app.gyrolet.mpvrx.utils.logging.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -22,6 +22,23 @@ object HttpUtils {
   private const val TAG = "HttpUtils"
   private const val CONNECTION_TIMEOUT = 3000
   private const val READ_TIMEOUT = 3000
+  private val shoutcastMount = Regex("/;(?:stream/[0-9]+)?/?")
+  private val fastCastProxyMount = Regex("/proxy/[a-z0-9]+/?")
+  private const val FASTCAST_HOST_SUFFIX = ".fastcast4u.com"
+
+  // SHOUTcast answers any User-Agent containing "Mozilla" with its HTML status page instead of
+  // audio, so radio mounts identify with mpv's own default rather than a browser UA.
+  internal const val DIRECT_RADIO_USER_AGENT = "libmpv"
+
+  // The native ytdl_hook matches the lowercased URL after the scheme, not just the path.
+  internal val directRadioHookExclusions =
+    listOf(
+      "^[^/?#]+/;/?",
+      "^[^/?#]+/;stream/%d+/?",
+      "^[a-z0-9.%-]+%.fastcast4u%.com/proxy/[a-z0-9]+/?",
+      "^[a-z0-9.%-]+%.fastcast4u%.com:%d+/proxy/[a-z0-9]+/?",
+    ).flatMap { prefix -> listOf("$prefix$", "$prefix[?#]") }
+
   internal val directMediaExtensions =
     setOf(
       "mp4",
@@ -97,7 +114,14 @@ object HttpUtils {
    */
   fun isMusicStreamingUrl(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
-    val host = runCatching { Uri.parse(url).host?.lowercase().orEmpty() }.getOrElse { return false }
+    val host =
+      runCatching {
+        Uri
+          .parse(url)
+          .host
+          ?.lowercase()
+          .orEmpty()
+      }.getOrElse { return false }
     return isMusicStreamingHost(host)
   }
 
@@ -107,28 +131,31 @@ object HttpUtils {
     return isMusicStreamingHost(host)
   }
 
-  private fun isMusicStreamingHost(host: String): Boolean = when {
-    // YouTube Music — any path (watch, playlist, browse, channel, album)
-    host == "music.youtube.com" -> true
-    // SoundCloud
-    host == "soundcloud.com" || host == "www.soundcloud.com" ||
-      host == "on.soundcloud.com" || host == "m.soundcloud.com" -> true
-    // Bandcamp — covers artist subdomains (artist.bandcamp.com) and bandcamp.com itself
-    host == "bandcamp.com" || host.endsWith(".bandcamp.com") -> true
-    // Audiomack
-    host == "audiomack.com" || host == "www.audiomack.com" -> true
-    // Spotify
-    host == "open.spotify.com" || host == "spotify.com" || host == "www.spotify.com" -> true
-    // Apple Music
-    host == "music.apple.com" -> true
-    // Amazon Music (music.amazon.com, music.amazon.in, music.amazon.co.uk, etc.)
-    host == "music.amazon.com" || (host.startsWith("music.amazon.")) -> true
-    // Deezer
-    host == "deezer.com" || host == "www.deezer.com" || host == "deezer.page.link" -> true
-    // Tidal
-    host == "tidal.com" || host == "www.tidal.com" || host == "listen.tidal.com" -> true
-    else -> false
-  }
+  private fun isMusicStreamingHost(host: String): Boolean =
+    when {
+      // YouTube Music — any path (watch, playlist, browse, channel, album)
+      host == "music.youtube.com" -> true
+      // SoundCloud
+      host == "soundcloud.com" ||
+        host == "www.soundcloud.com" ||
+        host == "on.soundcloud.com" ||
+        host == "m.soundcloud.com" -> true
+      // Bandcamp — covers artist subdomains (artist.bandcamp.com) and bandcamp.com itself
+      host == "bandcamp.com" || host.endsWith(".bandcamp.com") -> true
+      // Audiomack
+      host == "audiomack.com" || host == "www.audiomack.com" -> true
+      // Spotify
+      host == "open.spotify.com" || host == "spotify.com" || host == "www.spotify.com" -> true
+      // Apple Music
+      host == "music.apple.com" -> true
+      // Amazon Music (music.amazon.com, music.amazon.in, music.amazon.co.uk, etc.)
+      host == "music.amazon.com" || (host.startsWith("music.amazon.")) -> true
+      // Deezer
+      host == "deezer.com" || host == "www.deezer.com" || host == "deezer.page.link" -> true
+      // Tidal
+      host == "tidal.com" || host == "www.tidal.com" || host == "listen.tidal.com" -> true
+      else -> false
+    }
 
   /**
    * Fetches a thumbnail URL for a music-streaming link.
@@ -174,11 +201,19 @@ object HttpUtils {
       var connection: HttpURLConnection? = null
       try {
         val videoId = extractYouTubeVideoId(Uri.parse(url))
-        val canonicalUrl = videoId?.let {
-          Uri.Builder().scheme("https").authority("www.youtube.com").path("watch")
-            .appendQueryParameter("v", it).build().toString()
-        } ?: url
-        val oEmbedUrl = "https://www.youtube.com/oembed?url=" + java.net.URLEncoder.encode(canonicalUrl, "UTF-8") + "&format=json"
+        val canonicalUrl =
+          videoId?.let {
+            Uri
+              .Builder()
+              .scheme("https")
+              .authority("www.youtube.com")
+              .path("watch")
+              .appendQueryParameter("v", it)
+              .build()
+              .toString()
+          } ?: url
+        val oEmbedUrl =
+          "https://www.youtube.com/oembed?url=" + java.net.URLEncoder.encode(canonicalUrl, "UTF-8") + "&format=json"
         connection = URL(oEmbedUrl).openConnection() as HttpURLConnection
         connection.requestMethod = "GET"
         connection.connectTimeout = CONNECTION_TIMEOUT
@@ -209,19 +244,31 @@ object HttpUtils {
       }
     }
 
-  private fun highQualityYouTubeArtwork(videoId: String?, fallback: String?): String? {
+  private fun highQualityYouTubeArtwork(
+    videoId: String?,
+    fallback: String?,
+  ): String? {
     if (videoId == null) return fallback
     for (quality in listOf("maxresdefault.jpg", "sddefault.jpg")) {
-      val candidate = Uri.Builder().scheme("https").authority("i.ytimg.com")
-        .appendPath("vi").appendPath(videoId).appendPath(quality).build().toString()
+      val candidate =
+        Uri
+          .Builder()
+          .scheme("https")
+          .authority("i.ytimg.com")
+          .appendPath("vi")
+          .appendPath(videoId)
+          .appendPath(quality)
+          .build()
+          .toString()
       var connection: HttpURLConnection? = null
       try {
-        connection = (URL(candidate).openConnection() as HttpURLConnection).apply {
-          requestMethod = "HEAD"
-          connectTimeout = 1_500
-          readTimeout = 1_500
-          instanceFollowRedirects = true
-        }
+        connection =
+          (URL(candidate).openConnection() as HttpURLConnection).apply {
+            requestMethod = "HEAD"
+            connectTimeout = 1_500
+            readTimeout = 1_500
+            instanceFollowRedirects = true
+          }
         if (connection.responseCode == HttpURLConnection.HTTP_OK) return candidate
       } catch (_: IOException) {
       } finally {
@@ -365,6 +412,31 @@ object HttpUtils {
   fun isDirectMediaUrl(uri: Uri?): Boolean {
     if (uri == null || !isNetworkStream(uri)) return false
     return hasDirectMediaExtension(uri)
+  }
+
+  /** Extensionless live audio mounts that mpv's native demuxer can open without yt-dlp. */
+  internal fun isDirectRadioUrl(uri: Uri?): Boolean =
+    uri != null && isDirectRadioMount(uri.scheme, uri.host, uri.encodedPath)
+
+  /**
+   * SHOUTcast v1 mounts ("/;", "/;stream/1", "/;stream.mp3", ...) answer with the non-HTTP status
+   * line "ICY 200 OK", which FFmpeg 9 rejects as malformed, so libmpv can never open them directly.
+   * Plain-http mounts are played through IcyCompatibilityProxy, which presents that line as HTTP/1.0.
+   */
+  internal fun requiresIcyRelay(uri: Uri?): Boolean {
+    if (uri == null || !uri.scheme.equals("http", ignoreCase = true) || uri.host.isNullOrBlank()) return false
+    return uri.encodedPath.orEmpty().startsWith("/;") || isDirectRadioUrl(uri)
+  }
+
+  internal fun isDirectRadioMount(
+    scheme: String?,
+    host: String?,
+    encodedPath: String?,
+  ): Boolean {
+    if ((!scheme.equals("http", true) && !scheme.equals("https", true)) || host.isNullOrBlank()) return false
+    val path = encodedPath?.lowercase() ?: return false
+    return shoutcastMount.matches(path) ||
+      (host.endsWith(FASTCAST_HOST_SUFFIX, ignoreCase = true) && fastCastProxyMount.matches(path))
   }
 
   private fun hasDirectMediaExtension(uri: Uri): Boolean {

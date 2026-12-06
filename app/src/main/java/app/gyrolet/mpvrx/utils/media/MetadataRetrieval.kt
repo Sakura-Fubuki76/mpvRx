@@ -11,19 +11,19 @@ package app.gyrolet.mpvrx.utils.media
 
 import android.content.Context
 import android.net.Uri
-import android.util.Log
 import app.gyrolet.mpvrx.database.repository.VideoMetadataCacheRepository
 import app.gyrolet.mpvrx.domain.archive.ZipArchiveMedia
 import app.gyrolet.mpvrx.domain.media.model.Video
 import app.gyrolet.mpvrx.domain.media.model.VideoFolder
 import app.gyrolet.mpvrx.preferences.BrowserPreferences
+import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.utils.storage.FileTypeUtils
 import app.gyrolet.mpvrx.utils.storage.VideoScanUtils
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Lazy metadata retrieval system
@@ -51,18 +51,33 @@ object MetadataRetrieval {
   fun isFolderMetadataNeeded(browserPreferences: BrowserPreferences): Boolean =
     browserPreferences.showTotalDurationChip.get()
 
-  fun needsVideoMetadata(video: Video, preferences: BrowserPreferences): Boolean {
+  /**
+   * [probed]: the persistent cache already holds a complete probe of this file version, so probing
+   * again would only read the same values, except for the video codec, which is not persisted.
+   */
+  fun needsVideoMetadata(
+    video: Video,
+    preferences: BrowserPreferences,
+    probed: Boolean = false,
+  ): Boolean {
     if (ZipArchiveMedia.isPlaybackUri(video.uri.toString())) return false
+    if (probed) return preferences.showCodecSupportIndicator.get() && !video.isAudio && video.videoCodec.isBlank()
     return (preferences.showDurationField.get() && video.duration <= 0L) ||
-      (!video.isAudio && (
-        (preferences.showResolutionChip.get() && (video.width == 0 || video.height == 0)) ||
-          (preferences.showFramerateInResolution.get() && (!video.fps.isFinite() || video.fps <= 0f)) ||
-          (preferences.showSubtitleIndicator.get() && video.subtitleCodec.isEmpty()) ||
-          (preferences.showCodecSupportIndicator.get() && video.videoCodec.isBlank())
-        ))
+      (
+        !video.isAudio &&
+          (
+            (preferences.showResolutionChip.get() && (video.width == 0 || video.height == 0)) ||
+              (preferences.showFramerateInResolution.get() && (!video.fps.isFinite() || video.fps <= 0f)) ||
+              (preferences.showSubtitleIndicator.get() && video.subtitleCodec.isEmpty()) ||
+              (preferences.showCodecSupportIndicator.get() && video.videoCodec.isBlank())
+          )
+      )
   }
 
-  internal fun withMetadata(video: Video, metadata: MediaInfoOps.VideoMetadata): Video {
+  internal fun withMetadata(
+    video: Video,
+    metadata: MediaInfoOps.VideoMetadata,
+  ): Video {
     val duration = metadata.durationMs.takeIf { it > 0L } ?: video.duration
     // MediaStore's dimensions are what the library and resolution chip report; a probe only
     // fills them in when the index has none, so enrichment never changes a shown resolution.
@@ -84,13 +99,70 @@ object MetadataRetrieval {
     )
   }
 
-  suspend fun restoreCachedContentMetadata(
+  suspend fun restoreCachedMetadata(
     videos: List<Video>,
     metadataCache: VideoMetadataCacheRepository,
+    includeLocalFiles: Boolean = false,
   ): List<Video> {
-    val cached = metadataCache.getCachedContentMetadata(videos)
+    val cached = metadataCache.getCachedListingMetadata(videos, includeLocalFiles)
     return videos.map { video -> cached[video.path]?.let { withMetadata(video, it) } ?: video }
   }
+
+  /** A fresh listing carrying the metadata already known for its files. */
+  class KnownMetadata(
+    val videos: List<Video>,
+    /** Rows with a complete cached probe; see [needsVideoMetadata]. */
+    val probedPaths: Set<String>,
+  )
+
+  /**
+   * Gives a fresh listing everything already known about the same file version (path, size and
+   * modification date): the rows on screen ([shown]), then the persistent cache, which wins. This is
+   * one batched cache read without opening any file, so it runs before rows are published: a rescan
+   * must never blank durations, chips or watched marks while the files that were never probed catch up.
+   */
+  suspend fun restoreKnownMetadata(
+    videos: List<Video>,
+    metadataCache: VideoMetadataCacheRepository,
+    shown: List<Video> = emptyList(),
+  ): KnownMetadata {
+    if (videos.isEmpty()) return KnownMetadata(videos, emptySet())
+    val cached = metadataCache.getCachedListingMetadata(videos, includeLocalFiles = true)
+    val shownByPath = shown.filter { it.duration > 0L }.associateBy { it.path }
+    val restored =
+      videos.map { video ->
+        val previous =
+          shownByPath[video.path]?.takeIf { it.size == video.size && it.dateModified == video.dateModified }
+        val known = previous?.let { withMetadata(video, it.knownMetadata()) } ?: video
+        cached[video.path]?.let { withMetadata(known, it) } ?: known
+      }
+    return KnownMetadata(restored, cached.keys)
+  }
+
+  private fun Video.knownMetadata() =
+    MediaInfoOps.VideoMetadata(
+      sizeBytes = size,
+      durationMs = duration,
+      width = width,
+      height = height,
+      fps = fps,
+      hasEmbeddedSubtitles = hasEmbeddedSubtitles,
+      subtitleCodec = subtitleCodec,
+      videoCodec = videoCodec,
+      videoCodecMimeType = videoCodecMimeType,
+    )
+
+  /** The rows a probe can still add something to. */
+  fun pendingMetadata(
+    videos: List<Video>,
+    preferences: BrowserPreferences,
+    probedPaths: Set<String> = emptySet(),
+    needsDuration: Boolean = false,
+  ): List<Video> =
+    videos.filter { video ->
+      needsVideoMetadata(video, preferences, probed = video.path in probedPaths) ||
+        (needsDuration && video.duration <= 0L && !ZipArchiveMedia.isPlaybackUri(video.uri.toString()))
+    }
 
   /**
    * Enriches a list of videos with metadata only if needed
@@ -101,17 +173,18 @@ object MetadataRetrieval {
     videos: List<Video>,
     browserPreferences: BrowserPreferences,
     metadataCache: VideoMetadataCacheRepository,
+    needsDuration: Boolean = false,
   ): List<Video> =
     withContext(Dispatchers.IO) {
       val metadataChipsEnabled = isVideoMetadataNeeded(browserPreferences)
-      if (!metadataChipsEnabled) {
+      if (!metadataChipsEnabled && !needsDuration) {
         return@withContext videos
       }
 
       // Filter videos that need metadata extraction
       // MediaStore provides width, height, duration but NOT FPS or subtitle info
       // So we need to extract metadata if FPS or subtitle info is missing
-      val videosNeedingMetadata = videos.filter { needsVideoMetadata(it, browserPreferences) }
+      val videosNeedingMetadata = pendingMetadata(videos, browserPreferences, needsDuration = needsDuration)
 
       if (videosNeedingMetadata.isEmpty()) {
         return@withContext videos
@@ -140,18 +213,21 @@ object MetadataRetrieval {
     val metadataByVideoPath = mutableMapOf<String, MediaInfoOps.VideoMetadata>()
     for (video in videos.filter { it.uri.scheme == "content" }) {
       kotlinx.coroutines.currentCoroutineContext().ensureActive()
-      metadataCache.getOrExtractContentMetadata(
-        video,
-        includeVideoCodec && !video.isAudio && video.videoCodec.isBlank(),
-      )?.let {
-        metadataByVideoPath[video.path] = it
-      }
+      metadataCache
+        .getOrExtractContentMetadata(
+          video,
+          includeVideoCodec && !video.isAudio && video.videoCodec.isBlank(),
+        )?.let {
+          metadataByVideoPath[video.path] = it
+        }
     }
     val localFiles =
       videos.mapNotNull { video ->
         if (ZipArchiveMedia.isPlaybackUri(video.uri.toString()) ||
           video.uri.scheme == "content"
-        ) return@mapNotNull null
+        ) {
+          return@mapNotNull null
+        }
         File(video.path).takeIf(File::isFile)?.let { file -> video to file }
       }
 
@@ -200,14 +276,16 @@ object MetadataRetrieval {
         }
 
         if (app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY) {
-          val videos = restoreCachedContentMetadata(
-            app.gyrolet.mpvrx.repository.MediaFileRepository.getVideosInFolder(
-              context,
-              folder.bucketId,
-              includeAudioOverride = if (audioOnly) true else null,
-            ).filter { !audioOnly || it.isAudio },
-            metadataCache,
-          )
+          val videos =
+            restoreCachedMetadata(
+              app.gyrolet.mpvrx.repository.MediaFileRepository
+                .getVideosInFolder(
+                  context,
+                  folder.bucketId,
+                  includeAudioOverride = if (audioOnly) true else null,
+                ).filter { !audioOnly || it.isAudio },
+              metadataCache,
+            )
           var totalDuration = 0L
           for (video in videos) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -310,5 +388,4 @@ object MetadataRetrieval {
       else -> "${secs}s"
     }
   }
-
 }

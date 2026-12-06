@@ -9,6 +9,7 @@
 
 package app.gyrolet.mpvrx.ui.player
 
+import android.net.Uri
 import app.gyrolet.mpvrx.utils.media.HttpUtils
 import app.gyrolet.mpvrx.utils.media.fileExtension
 import app.gyrolet.mpvrx.utils.storage.FileTypeUtils
@@ -117,7 +118,13 @@ internal enum class DeclaredPlaybackMediaKind {
 internal fun PlaybackItem.declaredMediaKind(): DeclaredPlaybackMediaKind {
   if (mimeType?.startsWith("audio/", ignoreCase = true) == true) return DeclaredPlaybackMediaKind.AUDIO
   if (mimeType?.startsWith("video/", ignoreCase = true) == true) return DeclaredPlaybackMediaKind.VIDEO
-  if (HttpUtils.isMusicStreamingUrl(originalUri) || HttpUtils.isMusicStreamingUrl(playableUri)) return DeclaredPlaybackMediaKind.AUDIO
+  if (HttpUtils.isMusicStreamingUrl(originalUri) ||
+    HttpUtils.isMusicStreamingUrl(playableUri) ||
+    HttpUtils.isDirectRadioUrl(Uri.parse(originalUri)) ||
+    (playableUri != originalUri && HttpUtils.isDirectRadioUrl(Uri.parse(playableUri)))
+  ) {
+    return DeclaredPlaybackMediaKind.AUDIO
+  }
 
   val extensions =
     sequenceOf(originalUri, playableUri, title)
@@ -130,7 +137,8 @@ internal fun PlaybackItem.declaredMediaKind(): DeclaredPlaybackMediaKind {
   if (sequenceOf(originalUri, playableUri).any { candidate ->
       candidate.contains("/Audio/", ignoreCase = true) ||
         candidate.contains("includeItemTypes=Audio", ignoreCase = true)
-    }) {
+    }
+  ) {
     return DeclaredPlaybackMediaKind.AUDIO
   }
   return DeclaredPlaybackMediaKind.UNKNOWN
@@ -143,12 +151,18 @@ internal fun PlaybackItem.declaredMediaKind(): DeclaredPlaybackMediaKind {
  */
 internal fun PlaybackItem.isIsoWithoutIsoUri(loadUri: String): Boolean =
   !loadUri.endsWith(".iso", ignoreCase = true) &&
-    sequenceOf(originalUri, playableUri, title).filterNotNull().any { it.fileExtension().equals("iso", ignoreCase = true) }
+    sequenceOf(
+      originalUri,
+      playableUri,
+      title,
+    ).filterNotNull().any { it.fileExtension().equals("iso", ignoreCase = true) }
 
-data class AudiobookPlaybackInfo(val bookId: Long, val trackId: Long)
+data class AudiobookPlaybackInfo(
+  val bookId: Long,
+  val trackId: Long,
+)
 
-internal fun PlaybackItem.isDefinitelyAudioOnly(): Boolean =
-  declaredMediaKind() == DeclaredPlaybackMediaKind.AUDIO
+internal fun PlaybackItem.isDefinitelyAudioOnly(): Boolean = declaredMediaKind() == DeclaredPlaybackMediaKind.AUDIO
 
 internal enum class PlaybackVideoSelection {
   DISABLED,
@@ -178,6 +192,28 @@ data class PlaybackQueueState(
 
   val hasItems: Boolean
     get() = items.isNotEmpty()
+
+  internal val playbackMode: QueuePlaybackMode
+    get() =
+      if (shuffleEnabled) {
+        QueuePlaybackMode.SHUFFLE
+      } else {
+        when (repeatMode) {
+          RepeatMode.OFF -> QueuePlaybackMode.OFF
+          RepeatMode.ALL -> QueuePlaybackMode.REPEAT_ALL
+          RepeatMode.ONE -> QueuePlaybackMode.REPEAT_ONE
+        }
+      }
+}
+
+internal enum class QueuePlaybackMode(
+  val repeatMode: RepeatMode,
+  val shuffleEnabled: Boolean = false,
+) {
+  OFF(RepeatMode.OFF),
+  REPEAT_ALL(RepeatMode.ALL),
+  REPEAT_ONE(RepeatMode.ONE),
+  SHUFFLE(RepeatMode.OFF, shuffleEnabled = true),
 }
 
 internal object PlaybackQueueReducer {
@@ -278,6 +314,20 @@ internal object PlaybackQueueReducer {
       )
     }
 
+  fun cyclePlaybackMode(previous: PlaybackQueueState): PlaybackQueueState? {
+    val item = previous.currentItem ?: return null
+    if (item.audiobook != null) return null
+    val hasPlaylist = previous.isExplicitQueue
+    val nextMode =
+      when (previous.playbackMode) {
+        QueuePlaybackMode.OFF -> if (hasPlaylist) QueuePlaybackMode.REPEAT_ALL else QueuePlaybackMode.REPEAT_ONE
+        QueuePlaybackMode.REPEAT_ALL -> QueuePlaybackMode.REPEAT_ONE
+        QueuePlaybackMode.REPEAT_ONE -> if (hasPlaylist) QueuePlaybackMode.SHUFFLE else QueuePlaybackMode.OFF
+        QueuePlaybackMode.SHUFFLE -> QueuePlaybackMode.OFF
+      }
+    return setShuffleEnabled(setRepeatMode(previous, nextMode.repeatMode), nextMode.shuffleEnabled)
+  }
+
   fun next(previous: PlaybackQueueState): PlaybackQueueState? = advance(previous, forward = true)
 
   fun previous(previous: PlaybackQueueState): PlaybackQueueState? = advance(previous, forward = false)
@@ -296,11 +346,12 @@ internal object PlaybackQueueReducer {
   ): PlaybackQueueState? {
     if (previous.items.isEmpty()) return null
 
-    val prepared = if (previous.shuffleEnabled && previous.shuffleOrder.size != previous.items.size) {
-      rebuildShuffle(previous)
-    } else {
-      previous
-    }
+    val prepared =
+      if (previous.shuffleEnabled && previous.shuffleOrder.size != previous.items.size) {
+        rebuildShuffle(previous)
+      } else {
+        previous
+      }
 
     val nextIndex = peekIndex(prepared, forward) ?: return null
     return if (prepared.shuffleEnabled) {
@@ -318,11 +369,12 @@ internal object PlaybackQueueReducer {
     forward: Boolean,
   ): PlaybackItem? {
     if (previous.items.isEmpty()) return null
-    val prepared = if (previous.shuffleEnabled && previous.shuffleOrder.size != previous.items.size) {
-      rebuildShuffle(previous)
-    } else {
-      previous
-    }
+    val prepared =
+      if (previous.shuffleEnabled && previous.shuffleOrder.size != previous.items.size) {
+        rebuildShuffle(previous)
+      } else {
+        previous
+      }
     val nextIndex = peekIndex(prepared, forward) ?: return null
     val itemIndex = if (prepared.shuffleEnabled) prepared.shuffleOrder[nextIndex] else nextIndex
     return prepared.items.getOrNull(itemIndex)
@@ -396,7 +448,10 @@ internal object PlaybackQueueReducer {
       return state.copy(shuffleOrder = emptyList(), shufflePosition = -1)
     }
     val currentIndex = state.currentIndex.coerceIn(state.items.indices)
-    val remaining = state.items.indices.filter { it != currentIndex }.shuffled()
+    val remaining =
+      state.items.indices
+        .filter { it != currentIndex }
+        .shuffled()
     return state.copy(
       currentIndex = currentIndex,
       shuffleOrder = listOf(currentIndex) + remaining,
@@ -432,14 +487,15 @@ object PlaybackIdentity {
   }
 
   private fun normalizeNetworkPath(path: String): String {
-    val normalized = path.replace('\\', '/').split('/').fold(mutableListOf<String>()) { parts, part ->
-      when (part) {
-        "", "." -> Unit
-        ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
-        else -> parts += part
+    val normalized =
+      path.replace('\\', '/').split('/').fold(mutableListOf<String>()) { parts, part ->
+        when (part) {
+          "", "." -> Unit
+          ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+          else -> parts += part
+        }
+        parts
       }
-      parts
-    }
     return normalized.joinToString("/")
   }
 

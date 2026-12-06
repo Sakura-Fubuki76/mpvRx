@@ -13,7 +13,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
-import android.util.Log
+import app.gyrolet.mpvrx.utils.logging.Log
 import com.yubyf.truetypeparser.TTFFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -80,7 +80,7 @@ fun subtitleFontChoices(
           familyName = entry.familyName,
         )
       }
-    ).distinctBy { it.label }
+  ).distinctBy { it.label }
     .sortedBy { it.label.lowercase(Locale.ROOT) }
 }
 
@@ -100,12 +100,14 @@ suspend fun loadCustomFontEntries(context: Context): List<CustomFontEntry> =
     val seenFamilies = mutableSetOf<String>()
 
     for (fontFile in fontFiles) {
-      val families = app.gyrolet.mpvrx.domain.fonts.FontNameReader.familyNames(fontFile)
-        .ifEmpty {
-          if (fontFile.extension.lowercase() !in setOf("woff", "woff2")) return@ifEmpty emptySet()
-          runCatching { fontFile.inputStream().use { TTFFile.open(it).families.values.toSet() } }
-            .getOrDefault(emptySet())
-        }
+      val families =
+        app.gyrolet.mpvrx.domain.fonts.FontNameReader
+          .familyNames(fontFile)
+          .ifEmpty {
+            if (fontFile.extension.lowercase() !in setOf("woff", "woff2")) return@ifEmpty emptySet()
+            runCatching { fontFile.inputStream().use { TTFFile.open(it).families.values.toSet() } }
+              .getOrDefault(emptySet())
+          }
       for (familyName in families) {
         if (familyName.isNotBlank() && seenFamilies.add(familyName)) {
           entries += CustomFontEntry(familyName, fontFile)

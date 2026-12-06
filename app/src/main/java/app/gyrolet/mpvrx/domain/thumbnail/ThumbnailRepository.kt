@@ -545,7 +545,14 @@ class ThumbnailRepository(
         repositoryScope.launch {
           var i = state.nextIndex
           while (i < filteredVideos.size) {
-            val batchEnd = (i + workLimits.parallelism).coerceAtMost(filteredVideos.size)
+            // MediaStore/Auto use Android's thumbnail service. Keep background requests
+            // serialized so visible cards retain decoder and Binder capacity while scrolling.
+            val backgroundParallelism =
+              when (browserPreferences.thumbnailGenerator.get()) {
+                ThumbnailGenerator.Auto, ThumbnailGenerator.MediaStore -> 1
+                ThumbnailGenerator.Native -> workLimits.parallelism
+              }
+            val batchEnd = (i + backgroundParallelism).coerceAtMost(filteredVideos.size)
             coroutineScope {
               (i until batchEnd)
                 .map { index ->
@@ -623,7 +630,7 @@ class ThumbnailRepository(
     generator: ThumbnailGenerator = browserPreferences.thumbnailGenerator.get(),
     artworkTier: Int = 0,
   ): String =
-    "${if (artworkTier > 0) "audio-art-v4|$artworkTier" else "video-thumb-v2"}|${diskVideoBaseKey(video)}|" +
+    "${if (artworkTier > 0) "audio-art-v5|$artworkTier" else "video-thumb-v2"}|${diskVideoBaseKey(video)}|" +
       "${thumbnailModeKey()}|${thumbnailQualityKey()}" +
       thumbnailGeneratorCacheKey(video, generator)
 
@@ -866,18 +873,21 @@ class ThumbnailRepository(
           }
         }
       }.getOrNull()
-    val sidecarArtwork = if (isAudioArtwork(video)) {
-      EmbeddedArtworkResolver.decodeAudioSidecar(canonicalPath, maxSize)
-    } else {
-      EmbeddedArtworkResolver.decodeContainerOrSidecar(
-        videoPath = canonicalPath,
-        context = context,
-        videoUri = video.uri,
-        displayName = video.displayName,
-        maxSize = maxSize,
-      )
-    }
-    return (retrieverArtwork ?: sidecarArtwork)?.scaleToThumbnailMax(maxSize)
+    return (
+      retrieverArtwork
+        ?: EmbeddedArtworkResolver.decodeMatroskaArtwork(
+          videoPath = canonicalPath,
+          context = context,
+          videoUri = video.uri,
+          displayName = video.displayName,
+          maxSize = maxSize,
+        )
+        ?: if (isAudioArtwork(video)) {
+          EmbeddedArtworkResolver.decodeAudioSidecar(canonicalPath, maxSize)
+        } else {
+          EmbeddedArtworkResolver.decodeSidecar(canonicalPath, maxSize)
+        }
+    )?.scaleToThumbnailMax(maxSize)
   }
 
   private suspend fun generateWithFastThumbnails(

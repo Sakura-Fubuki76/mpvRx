@@ -13,7 +13,6 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.Log
 import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.database.MpvRxDatabase
 import app.gyrolet.mpvrx.domain.browser.FileSystemItem
@@ -25,31 +24,24 @@ import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.BrowserPreferences
 import app.gyrolet.mpvrx.preferences.FoldersPreferences
 import app.gyrolet.mpvrx.preferences.HiddenScanScope
+import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.utils.media.MediaInfoOps
-import app.gyrolet.mpvrx.utils.media.ProgressiveResultsPublisher
 import app.gyrolet.mpvrx.utils.media.ScopedHiddenFolderScanner
-import app.gyrolet.mpvrx.utils.storage.FileFilterUtils
 import app.gyrolet.mpvrx.utils.storage.FileTypeUtils
 import app.gyrolet.mpvrx.utils.storage.FolderViewScanner
 import app.gyrolet.mpvrx.utils.storage.INTERNAL_STORAGE_LABEL
 import app.gyrolet.mpvrx.utils.storage.MediaScanOptions
-import app.gyrolet.mpvrx.utils.storage.NoMediaPathFilter
 import app.gyrolet.mpvrx.utils.storage.StorageVolumeUtils
 import app.gyrolet.mpvrx.utils.storage.TreeViewScanner
-import app.gyrolet.mpvrx.utils.storage.leafStorageName
 import app.gyrolet.mpvrx.utils.storage.VideoScanUtils
 import app.gyrolet.mpvrx.utils.storage.isMediaPathInFolder
+import app.gyrolet.mpvrx.utils.storage.leafStorageName
 import app.gyrolet.mpvrx.utils.storage.mediaPathKey
 import app.gyrolet.mpvrx.utils.storage.normalizeStoragePath
 import app.gyrolet.mpvrx.utils.storage.parentStoragePath
 import app.gyrolet.mpvrx.utils.storage.storagePathKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
@@ -78,19 +70,25 @@ object MediaFileRepository : KoinComponent {
   private val playbackStateRepository: PlaybackStateRepository by inject()
   private val database: MpvRxDatabase by inject()
 
-  /** Public so a persisted listing can be namespaced by the options that produced it. */
-  fun currentScanOptions(
+  internal fun currentScanOptions(
     includeAudioOverride: Boolean? = null,
     scope: HiddenScanScope = HiddenScanScope.FOLDERS,
-  ): MediaScanOptions =
-    MediaScanOptions(
+    includeBlacklisted: Boolean = false,
+  ): MediaScanOptions {
+    // Library hides blacklisted rows itself, so changing the blacklist never has to rescan it.
+    val applyBlacklist = !includeBlacklisted && scope != HiddenScanScope.LIBRARY
+    return MediaScanOptions(
       // Scoped builds discover unindexed folders only through explicit user-granted SAF trees.
-      includeNoMediaFolders = !BuildConfig.SCOPED_STORAGE_ONLY &&
-        foldersPreferences.includeNoMediaFolders.get() && foldersPreferences.isModeScanEnabled(scope) &&
-        foldersPreferences.scanMarkedFolders(scope),
-      includeDotFolders = !BuildConfig.SCOPED_STORAGE_ONLY &&
-        foldersPreferences.includeNoMediaFolders.get() && foldersPreferences.isModeScanEnabled(scope) &&
-        foldersPreferences.scanDotFolders(scope),
+      includeNoMediaFolders =
+        !BuildConfig.SCOPED_STORAGE_ONLY &&
+          foldersPreferences.includeNoMediaFolders.get() &&
+          foldersPreferences.isModeScanEnabled(scope) &&
+          foldersPreferences.scanMarkedFolders(scope),
+      includeDotFolders =
+        !BuildConfig.SCOPED_STORAGE_ONLY &&
+          foldersPreferences.includeNoMediaFolders.get() &&
+          foldersPreferences.isModeScanEnabled(scope) &&
+          foldersPreferences.scanDotFolders(scope),
       hiddenFolderMarkerNames = foldersPreferences.hiddenFolderMarkerNames.get(),
       ignoredHiddenMarkerNames = foldersPreferences.ignoredMarkers(scope),
       includeAudio = includeAudioOverride ?: browserPreferences.includeAudioBrowser.get(),
@@ -99,7 +97,11 @@ object MediaFileRepository : KoinComponent {
       minimumMediaFileSizeBytes = foldersPreferences.minimumMediaFileSizeBytes.get(),
       whitelistEnabled = foldersPreferences.whitelistEnabled.get(),
       whitelistedPaths = foldersPreferences.whitelistedFolders.get(),
+      includeTreeFolderDurations = scope != HiddenScanScope.TREE || browserPreferences.showTotalDurationChip.get(),
+      videoBlacklist = if (applyBlacklist) foldersPreferences.blacklistedFolders.get() else emptySet(),
+      audioBlacklist = if (applyBlacklist) foldersPreferences.blacklistedAudioFolders.get() else emptySet(),
     )
+  }
 
   private data class TreeViewNewBadgeParams(
     val showNewLabels: Boolean,
@@ -126,6 +128,7 @@ object MediaFileRepository : KoinComponent {
     Log.d(TAG, "Clearing all caches (FolderViewScanner + TreeViewScanner)")
     FolderViewScanner.clearCache()
     TreeViewScanner.clearCache()
+    ScopedHiddenFolderScanner.invalidateListings()
     scopedTreeFolders = null
   }
 
@@ -137,9 +140,41 @@ object MediaFileRepository : KoinComponent {
 
   private class ScopedTreeSnapshot(
     val key: String,
-    val createdAt: Long,
-    val folders: List<ScopedTreeFolder>,
-  )
+    folders: List<ScopedTreeFolder>,
+    /** Files only a grant shows in folders MediaStore lists, by storagePathKey. */
+    val grantOnly: Map<String, GrantOnlyMedia>,
+  ) {
+    val createdAt = android.os.SystemClock.elapsedRealtime()
+    val byPath = folders.associateBy { storagePathKey(it.path) }
+    val extraFolders =
+      folders.map { scoped ->
+        TreeViewScanner.ExtraFolder(
+          path = scoped.path,
+          videoCount = scoped.folder.videoCount,
+          totalSize = scoped.folder.totalSize,
+          totalDuration = scoped.folder.totalDuration,
+          lastModified = scoped.folder.lastModified,
+        )
+      } +
+        grantOnly.values.map { extra ->
+          TreeViewScanner.ExtraFolder(
+            path = extra.folderPath,
+            videoCount = extra.media.size,
+            totalSize = extra.media.sumOf { it.size },
+            totalDuration = 0L,
+            lastModified = extra.media.maxOf { it.dateModified },
+          )
+        }
+
+    fun isHidden(path: String): Boolean {
+      var key = storagePathKey(path) ?: return false
+      while (key.isNotEmpty()) {
+        if (key in byPath) return true
+        key = key.substringBeforeLast('/', "")
+      }
+      return false
+    }
+  }
 
   // Walking the grants costs one provider query per directory; Tree asks on every folder it opens.
   @Volatile private var scopedTreeFolders: ScopedTreeSnapshot? = null
@@ -153,50 +188,53 @@ object MediaFileRepository : KoinComponent {
   private suspend fun scopedTreeFolders(
     context: Context,
     forceRefresh: Boolean = false,
-  ): List<ScopedTreeFolder> {
+  ): ScopedTreeSnapshot? {
     if (!BuildConfig.SCOPED_STORAGE_ONLY || !foldersPreferences.hiddenScanEnabled(HiddenScanScope.TREE)) {
-      return emptyList()
+      return null
     }
+    val grants = ScopedHiddenFolderScanner.readableGrants(context, foldersPreferences.scopedHiddenFolderUris.get())
+    if (grants.isEmpty()) return null
     val options = currentScanOptions(scope = HiddenScanScope.TREE)
     val key =
       listOf(
-        foldersPreferences.scopedHiddenFolderUris.get().sorted(),
+        grants.sorted(),
         options.cacheKey,
         foldersPreferences.scanMarkedFolders(HiddenScanScope.TREE),
         foldersPreferences.scanDotFolders(HiddenScanScope.TREE),
         foldersPreferences.ignoredMarkers(HiddenScanScope.TREE).sorted(),
       ).toString()
-    val now = System.currentTimeMillis()
+    val now = android.os.SystemClock.elapsedRealtime()
     scopedTreeFolders?.let { cached ->
       if (!forceRefresh && cached.key == key && now - cached.createdAt < SCOPED_TREE_FOLDERS_TTL_MS) {
-        return cached.folders
+        return cached
       }
     }
     // A grant may cover ordinary folders too (say all of Movies, for one .nomedia folder inside).
     // Those MediaStore already lists; only the folders it does not are hidden, as in Folder mode.
+    // Their files MediaStore does not index are added to the listed folder instead.
     val mediaStoreFolders = FolderViewScanner.getAllVideoFolders(context, options)
+    val scopedMedia = hashMapOf<String, List<Video>>()
+    val grantedFolders =
+      getScopedHiddenVideoFolders(
+        context,
+        scope = HiddenScanScope.TREE,
+        forceRefresh = forceRefresh,
+        onFolderMedia = { bucketId, media -> scopedMedia[bucketId] = media },
+      )
     val folders =
       ScopedHiddenFolderScanner
-        .withoutLocalDuplicates(mediaStoreFolders, getScopedHiddenVideoFolders(context, scope = HiddenScanScope.TREE))
+        .withoutLocalDuplicates(mediaStoreFolders, grantedFolders)
         .mapNotNull { folder ->
-          val path = ScopedHiddenFolderScanner.localPathOf(Uri.parse(folder.bucketId))
-            ?.let(::normalizeStoragePath) ?: return@mapNotNull null
+          val path =
+            ScopedHiddenFolderScanner
+              .localPathOf(Uri.parse(folder.bucketId))
+              ?.let(::normalizeStoragePath) ?: return@mapNotNull null
           ScopedTreeFolder(path, folder)
         }.distinctBy { storagePathKey(it.path) }
-    scopedTreeFolders = ScopedTreeSnapshot(key, now, folders)
-    return folders
+    val grantOnly = grantOnlyMedia(context, mediaStoreFolders, scopedMedia)
+    // The scan itself may take longer than the TTL. Start the cache lifetime when it finishes.
+    return ScopedTreeSnapshot(key, folders, grantOnly).also { scopedTreeFolders = it }
   }
-
-  private fun List<ScopedTreeFolder>.toExtraTreeFolders(): List<TreeViewScanner.ExtraFolder> =
-    map { scoped ->
-      TreeViewScanner.ExtraFolder(
-        path = scoped.path,
-        videoCount = scoped.folder.videoCount,
-        totalSize = scoped.folder.totalSize,
-        totalDuration = scoped.folder.totalDuration,
-        lastModified = scoped.folder.lastModified,
-      )
-    }
 
   private fun storageRootKeys(context: Context): Set<String> =
     buildSet {
@@ -229,13 +267,17 @@ object MediaFileRepository : KoinComponent {
     return hidden
   }
 
-  /** Invalidates only the album MediaStore snapshot, preserving tree and filesystem indexes. */
+  /** Refreshes album and granted listings without clearing the filesystem indexes. */
   fun invalidateFolderCache() {
     FolderViewScanner.clearCache()
+    ScopedHiddenFolderScanner.invalidateListings()
+    scopedTreeFolders = null
   }
 
   fun invalidateTreeCache() {
     TreeViewScanner.clearCache()
+    ScopedHiddenFolderScanner.invalidateListings()
+    scopedTreeFolders = null
   }
 
   // =============================================================================
@@ -246,6 +288,8 @@ object MediaFileRepository : KoinComponent {
     context: Context,
     includeAudioOverride: Boolean? = null,
     scope: HiddenScanScope = HiddenScanScope.FOLDERS,
+    forceRefresh: Boolean = false,
+    onFolderMedia: ((String, List<Video>) -> Unit)? = null,
   ): List<VideoFolder> =
     if (BuildConfig.SCOPED_STORAGE_ONLY && foldersPreferences.hiddenScanEnabled(scope)) {
       ScopedHiddenFolderScanner.getFolders(
@@ -257,10 +301,163 @@ object MediaFileRepository : KoinComponent {
         markerNames = foldersPreferences.hiddenFolderMarkerNames.get(),
         ignoredMarkerNames = foldersPreferences.ignoredMarkers(scope),
         scanOptions = currentScanOptions(includeAudioOverride, scope),
+        forceRefresh = forceRefresh,
+        onFolderMedia = onFolderMedia,
       )
     } else {
       emptyList()
     }
+
+  /** True when folder grants can add files to folders MediaStore lists, which its generation cannot vouch for. */
+  fun hasFolderGrants(scope: HiddenScanScope = HiddenScanScope.FOLDERS): Boolean =
+    BuildConfig.SCOPED_STORAGE_ONLY &&
+      foldersPreferences.hiddenScanEnabled(scope) &&
+      foldersPreferences.scopedHiddenFolderUris.get().isNotEmpty()
+
+  /** Files a folder grant holds beyond MediaStore's rows for the same directory. */
+  private class GrantOnlyMedia(
+    val folderPath: String,
+    val media: List<Video>,
+  )
+
+  /**
+   * withoutLocalDuplicates drops a granted folder that MediaStore also lists, since MediaStore has
+   * its files. Not all of them: dot files and formats it does not index exist only through the
+   * grant. Returns those by local folder key. MediaStore's names are read unfiltered, so a file one
+   * of its thresholds left out does not come back through the grant.
+   */
+  private fun grantOnlyMedia(
+    context: Context,
+    localFolders: List<VideoFolder>,
+    scopedMedia: Map<String, List<Video>>,
+  ): Map<String, GrantOnlyMedia> {
+    if (scopedMedia.isEmpty()) return emptyMap()
+    val localPaths = hashMapOf<String, String>()
+    for (folder in localFolders) {
+      if (ScopedHiddenFolderScanner.isScopedFolder(folder.path)) continue
+      storagePathKey(folder.path)?.let { localPaths.putIfAbsent(it, folder.path) }
+    }
+    if (localPaths.isEmpty()) return emptyMap()
+    val granted = linkedMapOf<String, MutableList<Video>>()
+    for ((bucketId, media) in scopedMedia) {
+      val key = ScopedHiddenFolderScanner.localPathOf(Uri.parse(bucketId))?.let(::storagePathKey) ?: continue
+      if (key in localPaths) granted.getOrPut(key) { mutableListOf() } += media
+    }
+    if (granted.isEmpty()) return emptyMap()
+    val indexedNames = mediaStoreNamesIn(context, granted.keys) ?: return emptyMap()
+    return buildMap {
+      for ((key, media) in granted) {
+        val names = indexedNames[key].orEmpty()
+        // The same directory can be reached through a parent grant and its own.
+        val seen = hashSetOf<String>()
+        val extra =
+          media.filter {
+            it.displayName.lowercase(Locale.ROOT).let { name ->
+              name !in names && seen.add(name)
+            }
+          }
+        if (extra.isNotEmpty()) put(key, GrantOnlyMedia(localPaths.getValue(key), extra))
+      }
+    }
+  }
+
+  /**
+   * Lowercase names of the video and audio files MediaStore holds in each folder of [folderKeys],
+   * or null when it could not be read. [singleFolder] narrows the query to that folder.
+   */
+  private fun mediaStoreNamesIn(
+    context: Context,
+    folderKeys: Set<String>,
+    singleFolder: String? = null,
+  ): Map<String, Set<String>>? {
+    val names = hashMapOf<String, MutableSet<String>>()
+    val selection = singleFolder?.let { "${MediaStore.MediaColumns.DATA} LIKE ?" }
+    val selectionArgs = singleFolder?.let { arrayOf("${it.trimEnd('/')}/%") }
+    for (uri in listOf(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)) {
+      try {
+        context.contentResolver
+          .query(uri, arrayOf(MediaStore.MediaColumns.DATA), selection, selectionArgs, null)
+          ?.use { cursor ->
+            val dataColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
+            while (cursor.moveToNext()) {
+              val path = cursor.getString(dataColumn) ?: continue
+              val separator = path.lastIndexOf('/')
+              if (separator <= 0) continue
+              val key = storagePathKey(path.substring(0, separator)) ?: continue
+              if (key in folderKeys) {
+                names.getOrPut(key) { hashSetOf() } += path.substring(separator + 1).lowercase(Locale.ROOT)
+              }
+            }
+          } ?: return null
+      } catch (e: Exception) {
+        Log.w(TAG, "Could not read MediaStore names", e)
+        return null
+      }
+    }
+    return names
+  }
+
+  /** Adds [grantOnly] to the MediaStore folders it belongs to. */
+  private fun withGrantOnlyMedia(
+    folders: List<VideoFolder>,
+    grantOnly: Map<String, GrantOnlyMedia>,
+  ): List<VideoFolder> {
+    if (grantOnly.isEmpty()) return folders
+    return folders.map { folder ->
+      val extra =
+        if (ScopedHiddenFolderScanner.isScopedFolder(
+            folder.path,
+          )
+        ) {
+          null
+        } else {
+          storagePathKey(folder.path)?.let(grantOnly::get)
+        }
+      if (extra == null) {
+        folder
+      } else {
+        folder.copy(
+          videoCount = folder.videoCount + extra.media.size,
+          totalSize = folder.totalSize + extra.media.sumOf { it.size },
+          lastModified = maxOf(folder.lastModified, extra.media.maxOf { it.dateModified }),
+        )
+      }
+    }
+  }
+
+  /** A MediaStore folder's files that only a folder grant shows, for that folder's own listing. */
+  private suspend fun grantOnlyMediaIn(
+    context: Context,
+    folderPath: String,
+    includeAudioOverride: Boolean?,
+    scope: HiddenScanScope,
+    options: MediaScanOptions,
+  ): List<Video> {
+    if (!BuildConfig.SCOPED_STORAGE_ONLY || !foldersPreferences.hiddenScanEnabled(scope)) return emptyList()
+    val grants = foldersPreferences.scopedHiddenFolderUris.get()
+    if (grants.none { isMediaPathInFolder(folderPath, it) }) return emptyList()
+    val key = storagePathKey(folderPath) ?: return emptyList()
+    // The index comes from the last walk of the grants; walk once if nothing has yet.
+    val bucketId =
+      ScopedHiddenFolderScanner.indexedFolderAt(key)
+        ?: run {
+          getScopedHiddenVideoFolders(context, includeAudioOverride, scope)
+          ScopedHiddenFolderScanner.indexedFolderAt(key)
+        } ?: return emptyList()
+    val granted =
+      ScopedHiddenFolderScanner
+        .getVideos(
+          context,
+          bucketId,
+          includeAudioOverride ?: browserPreferences.includeAudioBrowser.get(),
+          grants,
+          scanOptions = options,
+        ).filter { foldersPreferences.scanDotFolders(scope) || !it.displayName.startsWith(".") }
+    if (granted.isEmpty()) return emptyList()
+    val indexed = mediaStoreNamesIn(context, setOf(key), folderPath) ?: return emptyList()
+    val names = indexed[key].orEmpty()
+    return granted.filter { it.displayName.lowercase(Locale.ROOT) !in names }
+  }
 
   /**
    * Scans all storage volumes to find all folders containing videos
@@ -270,6 +467,8 @@ object MediaFileRepository : KoinComponent {
     forceFileSystemCheck: Boolean = false,
     includeAudioOverride: Boolean? = null,
     scope: HiddenScanScope = HiddenScanScope.FOLDERS,
+    onScopedFolderMedia: ((String, List<Video>) -> Unit)? = null,
+    onGrantOnlyMedia: ((List<Video>) -> Unit)? = null,
   ): List<VideoFolder> =
     withContext(Dispatchers.IO) {
       try {
@@ -285,13 +484,32 @@ object MediaFileRepository : KoinComponent {
             database.directoryScanDao(),
           )
         val localFolders = mediaStoreFolders + indexedFolders
-        val scopedFolders = ScopedHiddenFolderScanner.withoutLocalDuplicates(
-          localFolders,
-          getScopedHiddenVideoFolders(context, includeAudioOverride, scope),
-        )
-        (localFolders + scopedFolders)
-          .distinctBy { if (ScopedHiddenFolderScanner.isScopedFolder(it.path)) it.path else it.path.lowercase(Locale.ROOT) }
-          .sortedBy { it.name.lowercase(Locale.getDefault()) }
+        val scopedMedia = hashMapOf<String, List<Video>>()
+        val grantedFolders =
+          getScopedHiddenVideoFolders(
+            context,
+            includeAudioOverride,
+            scope,
+            forceFileSystemCheck,
+            onFolderMedia = { bucketId, media ->
+              scopedMedia[bucketId] = media
+              onScopedFolderMedia?.invoke(bucketId, media)
+            },
+          )
+        val scopedFolders = ScopedHiddenFolderScanner.withoutLocalDuplicates(localFolders, grantedFolders)
+        val grantOnly = grantOnlyMedia(context, localFolders, scopedMedia)
+        grantOnly.values.forEach { onGrantOnlyMedia?.invoke(it.media) }
+        (withGrantOnlyMedia(localFolders, grantOnly) + scopedFolders)
+          .distinctBy {
+            if (ScopedHiddenFolderScanner.isScopedFolder(
+                it.path,
+              )
+            ) {
+              it.path
+            } else {
+              it.path.lowercase(Locale.ROOT)
+            }
+          }.sortedBy { it.name.lowercase(Locale.getDefault()) }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (e: Exception) {
@@ -306,25 +524,38 @@ object MediaFileRepository : KoinComponent {
     onProgress: ((Int) -> Unit)? = null,
     forceFileSystemCheck: Boolean = false,
     includeAudioOverride: Boolean? = null,
-    onSnapshot: (suspend (List<VideoFolder>) -> Unit)? = null,
     scope: HiddenScanScope = HiddenScanScope.FOLDERS,
   ): List<VideoFolder> =
     withContext(Dispatchers.IO) {
       val options = currentScanOptions(includeAudioOverride, scope)
-      val folders = FolderViewScanner
-        .getAllVideoFolders(
-          context = context,
-          options = options,
-          forceFileSystemCheck = forceFileSystemCheck,
-          onSnapshot = onSnapshot,
+      val folders =
+        FolderViewScanner
+          .getAllVideoFolders(
+            context = context,
+            options = options,
+            forceFileSystemCheck = forceFileSystemCheck,
+          )
+      val scopedMedia = hashMapOf<String, List<Video>>()
+      val grantedFolders =
+        getScopedHiddenVideoFolders(
+          context,
+          includeAudioOverride,
+          scope,
+          forceRefresh = forceFileSystemCheck,
+          onFolderMedia = { bucketId, media -> scopedMedia[bucketId] = media },
         )
-      val scopedFolders = ScopedHiddenFolderScanner.withoutLocalDuplicates(
-        folders,
-        getScopedHiddenVideoFolders(context, includeAudioOverride, scope),
-      )
-      (folders + scopedFolders)
-        .distinctBy { if (ScopedHiddenFolderScanner.isScopedFolder(it.path)) it.path else it.path.lowercase(Locale.ROOT) }
-        .sortedBy { it.name.lowercase(Locale.getDefault()) }
+      val scopedFolders = ScopedHiddenFolderScanner.withoutLocalDuplicates(folders, grantedFolders)
+      (withGrantOnlyMedia(folders, grantOnlyMedia(context, folders, scopedMedia)) + scopedFolders)
+        .distinctBy {
+          if (ScopedHiddenFolderScanner.isScopedFolder(
+              it.path,
+            )
+          ) {
+            it.path
+          } else {
+            it.path.lowercase(Locale.ROOT)
+          }
+        }.sortedBy { it.name.lowercase(Locale.getDefault()) }
         .also { onProgress?.invoke(it.size) }
     }
 
@@ -334,8 +565,10 @@ object MediaFileRepository : KoinComponent {
   /** True when [path] is a hidden folder the scan indexed in a standard build. Play Store folders are separate. */
   suspend fun isIndexedHiddenFolder(path: String): Boolean {
     if (ScopedHiddenFolderScanner.isScopedFolder(path)) return false
-    val key = storagePathKey(path) ?: return false
-    return getIndexedNoMediaFolders().any { storagePathKey(it.path) == key }
+    val options = currentScanOptions()
+    if (!options.scanHiddenFolders) return false
+    val normalizedPath = normalizeStoragePath(path) ?: return false
+    return database.directoryScanDao().containsMediaFolder(options.cacheKey, normalizedPath)
   }
 
   /** The hidden roots currently tracked by Folder mode, independent of the Library tab. */
@@ -349,24 +582,9 @@ object MediaFileRepository : KoinComponent {
   suspend fun getAllAudioFolders(
     context: Context,
     minimumAudioDurationSeconds: Int = 0,
-    onSnapshot: (suspend (List<VideoFolder>) -> Unit)? = null,
   ): List<VideoFolder> =
     withContext(Dispatchers.IO) {
       val aggregates = linkedMapOf<String, AudioFolderAggregate>()
-      val publisher =
-        ProgressiveResultsPublisher(onSnapshot, snapshot = {
-          aggregates.values.map { agg ->
-            VideoFolder(
-              bucketId = agg.path,
-              name = leafName(agg.path),
-              path = agg.path,
-              videoCount = agg.count,
-              totalSize = agg.size,
-              totalDuration = agg.duration,
-              lastModified = agg.lastModified,
-            )
-          }
-        })
       val scanOptions =
         currentScanOptions(includeAudioOverride = true).copy(minimumAudioDurationSeconds = minimumAudioDurationSeconds)
       try {
@@ -390,60 +608,66 @@ object MediaFileRepository : KoinComponent {
             val durationColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val dateColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
             while (cursor.moveToNext()) {
-              currentCoroutineContext().ensureActive()
               val path = cursor.getString(dataColumn)
               if (path == null) continue
               val file = File(path)
               // On Android 10+ the file may not be directly accessible via the file system
               // even though it exists in MediaStore. Only skip if the path is invalid.
               val parentPath = file.parent ?: continue
-              if (app.gyrolet.mpvrx.domain.audiobook.AudiobookMarkerUtils.isAudiobookDirectoryPath(parentPath)) continue
+              if (app.gyrolet.mpvrx.domain.audiobook.AudiobookMarkerUtils
+                  .isAudiobookDirectoryPath(parentPath)
+              ) {
+                continue
+              }
               val durationMs = cursor.getLong(durationColumn)
-              if (!scanOptions.includesPath(parentPath) ||
-                !scanOptions.includesMedia(cursor.getLong(sizeColumn), durationMs, isAudio = true)) continue
+              if (!scanOptions.includesPath(parentPath, isAudio = true) ||
+                !scanOptions.includesMedia(cursor.getLong(sizeColumn), durationMs, isAudio = true)
+              ) {
+                continue
+              }
               val key = normalizeAudioFolderKey(parentPath)
               val aggregate = aggregates.getOrPut(key) { AudioFolderAggregate(path = parentPath) }
               aggregate.size += cursor.getLong(sizeColumn)
               aggregate.duration += durationMs
               aggregate.lastModified = maxOf(aggregate.lastModified, cursor.getLong(dateColumn))
               aggregate.count += 1
-              publisher.publishIfNeeded()
             }
           }
-      } catch (cancelled: CancellationException) {
-        throw cancelled
       } catch (e: Exception) {
         Log.e(TAG, "Error scanning for audio folders", e)
-        // Best-effort callers take what was aggregated; a caller watching a scan cannot tell an
-        // empty music library from a failed query, so it is told instead.
-        if (onSnapshot != null) throw e
       }
-      publisher.publishIfNeeded(force = true)
-      val indexedFolders = aggregates.values
-        .map { agg ->
-          VideoFolder(
-            bucketId = agg.path,
-            name = leafName(agg.path),
-            path = agg.path,
-            videoCount = agg.count,
-            totalSize = agg.size,
-            totalDuration = agg.duration,
-            lastModified = agg.lastModified,
+      val indexedFolders =
+        aggregates.values
+          .map { agg ->
+            VideoFolder(
+              bucketId = agg.path,
+              name = leafName(agg.path),
+              path = agg.path,
+              videoCount = agg.count,
+              totalSize = agg.size,
+              totalDuration = agg.duration,
+              lastModified = agg.lastModified,
+            )
+          }
+      val audioMedia = hashMapOf<String, List<Video>>()
+      val selectedFolders =
+        if (BuildConfig.SCOPED_STORAGE_ONLY && foldersPreferences.includeNoMediaFolders.get()) {
+          ScopedHiddenFolderScanner.getFolders(
+            context,
+            foldersPreferences.scopedHiddenFolderUris.get(),
+            includeAudio = true,
+            audioOnly = true,
+            scanOptions = scanOptions,
+            onFolderMedia = { bucketId, media -> audioMedia[bucketId] = media },
           )
+        } else {
+          emptyList()
         }
-      val selectedFolders = if (BuildConfig.SCOPED_STORAGE_ONLY && foldersPreferences.includeNoMediaFolders.get()) {
-        ScopedHiddenFolderScanner.getFolders(
-          context,
-          foldersPreferences.scopedHiddenFolderUris.get(),
-          includeAudio = true,
-          audioOnly = true,
-          scanOptions = scanOptions,
-        )
-      } else {
-        emptyList()
-      }
-      (indexedFolders + ScopedHiddenFolderScanner.withoutLocalDuplicates(indexedFolders, selectedFolders))
-        .sortedBy { it.name.lowercase(Locale.getDefault()) }
+      val grantOnly = grantOnlyMedia(context, indexedFolders, audioMedia)
+      (
+        withGrantOnlyMedia(indexedFolders, grantOnly) +
+          ScopedHiddenFolderScanner.withoutLocalDuplicates(indexedFolders, selectedFolders)
+      ).sortedBy { it.name.lowercase(Locale.getDefault()) }
     }
 
   /**
@@ -496,7 +720,11 @@ object MediaFileRepository : KoinComponent {
               val path = cursor.getString(dataColumn)?.takeIf { it.isNotBlank() } ?: continue
               val file = File(path)
               if (!BuildConfig.SCOPED_STORAGE_ONLY && !file.exists()) continue
-              if (app.gyrolet.mpvrx.domain.audiobook.AudiobookMarkerUtils.isAudiobookMediaFile(path)) continue
+              if (app.gyrolet.mpvrx.domain.audiobook.AudiobookMarkerUtils
+                  .isAudiobookMediaFile(path)
+              ) {
+                continue
+              }
               val durationMs = cursor.getLong(durationColumn)
               val title = cursor.getString(titleColumn) ?: file.nameWithoutExtension
               val displayName = cursor.getString(displayColumn) ?: file.name
@@ -508,11 +736,15 @@ object MediaFileRepository : KoinComponent {
                   title = title,
                   displayName = displayName,
                   path = path,
-                  uri = if (BuildConfig.SCOPED_STORAGE_ONLY) {
-                    Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(idColumn).toString())
-                  } else {
-                    Uri.fromFile(file)
-                  },
+                  uri =
+                    if (BuildConfig.SCOPED_STORAGE_ONLY) {
+                      Uri.withAppendedPath(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        cursor.getLong(idColumn).toString(),
+                      )
+                    } else {
+                      Uri.fromFile(file)
+                    },
                   duration = durationMs,
                   durationFormatted = VideoScanUtils.formatDuration(durationMs),
                   size = cursor.getLong(sizeColumn),
@@ -587,15 +819,17 @@ object MediaFileRepository : KoinComponent {
   /**
    * Gets all videos in a specific folder
    * @param bucketId Folder path
-   * @param onSnapshot invoked with this folder's contents as they are discovered
+   * @param includeBlacklisted Also return media the browser blacklists hide, e.g. to check that a
+   * playlist entry still exists.
    */
   suspend fun getVideosInFolder(
     context: Context,
     bucketId: String,
     forceFileSystemCheck: Boolean = false,
     includeAudioOverride: Boolean? = null,
-    onSnapshot: (suspend (List<Video>) -> Unit)? = null,
     scope: HiddenScanScope = HiddenScanScope.FOLDERS,
+    deferFileMetadata: Boolean = false,
+    includeBlacklisted: Boolean = false,
   ): List<Video> =
     withContext(Dispatchers.IO) {
       try {
@@ -603,130 +837,86 @@ object MediaFileRepository : KoinComponent {
           foldersPreferences.hiddenScanEnabled(scope) &&
           ScopedHiddenFolderScanner.isGrantedFolder(bucketId, foldersPreferences.scopedHiddenFolderUris.get())
         ) {
-          ScopedHiddenFolderScanner.getVideos(
-            context,
-            bucketId,
-            includeAudioOverride ?: browserPreferences.includeAudioBrowser.get(),
-            foldersPreferences.scopedHiddenFolderUris.get(),
-            scanOptions = currentScanOptions(includeAudioOverride, scope),
-          ).filter { video ->
-            // SAF exposes files invisible to MediaStore, including dot-prefixed media.
-            // Apply the same per-view filename policy after reading the selected grant.
-            foldersPreferences.scanDotFolders(scope) || !video.displayName.startsWith(".")
-          }
+          ScopedHiddenFolderScanner
+            .getVideos(
+              context,
+              bucketId,
+              includeAudioOverride ?: browserPreferences.includeAudioBrowser.get(),
+              foldersPreferences.scopedHiddenFolderUris.get(),
+              scanOptions = currentScanOptions(includeAudioOverride, scope, includeBlacklisted),
+            ).filter { video ->
+              // SAF exposes files invisible to MediaStore, including dot-prefixed media.
+              // Apply the same per-view filename policy after reading the selected grant.
+              foldersPreferences.scanDotFolders(scope) || !video.displayName.startsWith(".")
+            }
         } else if (ScopedHiddenFolderScanner.isScopedFolder(bucketId)) {
           emptyList()
         } else {
+          val options = currentScanOptions(includeAudioOverride, scope, includeBlacklisted)
           VideoScanUtils.getVideosInFolder(
             context,
             bucketId,
-            currentScanOptions(includeAudioOverride, scope),
+            options,
             forceFileSystemCheck,
-            onSnapshot,
-          )
+            deferFileMetadata,
+          ) + grantOnlyMediaIn(context, bucketId, includeAudioOverride, scope, options)
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (e: Exception) {
         Log.e(TAG, "Error getting videos for bucket $bucketId", e)
-        // A best-effort caller wants the folders that did work. A caller watching a progressive
-        // scan cannot tell an empty folder from a broken one, so it is told instead.
-        if (onSnapshot != null) throw e
         emptyList()
       }
     }
 
   /**
-   * Folders scanned at once. Every bucket costs a MediaStore query plus, for hidden folders, a
-   * native metadata pass per file, so they are resolved concurrently in bounded chunks rather
-   * than one after another.
-   */
-  private const val BUCKET_SCAN_CHUNK_SIZE = 8
-
-  /**
    * Gets videos from multiple folders
    * Shows all videos including hidden ones.
-   *
-   * @param onSnapshot invoked with the videos resolved so far, so callers can paint before the whole
-   *   library is listed. Folders are scanned concurrently, so this arrives from several coroutines
-   *   at once: the accumulator is guarded, and the callback is always invoked outside that guard
-   *   because it suspends.
    */
   suspend fun getVideosForBuckets(
     context: Context,
     bucketIds: Set<String>,
     includeAudioOverride: Boolean? = null,
-    onSnapshot: (suspend (List<Video>) -> Unit)? = null,
     scope: HiddenScanScope = HiddenScanScope.FOLDERS,
+    includeBlacklisted: Boolean = false,
   ): List<Video> =
     withContext(Dispatchers.IO) {
       val result = linkedMapOf<String, Video>()
-      val resultLock = Any()
-
-      fun absorb(media: List<Video>) {
-        for (item in media) {
-          // A granted document and its MediaStore row are the same file; key both by real path.
-          val key = if (BuildConfig.SCOPED_STORAGE_ONLY && ScopedHiddenFolderScanner.isScopedFolder(item.path)) {
-            ScopedHiddenFolderScanner.localPathOf(item.uri)?.let(::mediaPathKey)
-              ?: ScopedHiddenFolderScanner.documentKey(item.uri)
-          } else mediaPathKey(item.path) ?: item.path
-          val existing = result[key]
-          if (existing == null || shouldReplaceMedia(existing, item)) {
-            result[key] = item
+      for (id in bucketIds) {
+        try {
+          getVideosInFolder(
+            context,
+            id,
+            includeAudioOverride = includeAudioOverride,
+            scope = scope,
+            includeBlacklisted = includeBlacklisted,
+          ).forEach { media ->
+            addUniqueMedia(result, media)
           }
+        } catch (cancelled: CancellationException) {
+          throw cancelled
+        } catch (error: Exception) {
+          Log.w(TAG, "Skipping failed media bucket", error)
         }
       }
-
-      for (chunk in bucketIds.chunked(BUCKET_SCAN_CHUNK_SIZE)) {
-        currentCoroutineContext().ensureActive()
-        val resolved =
-          coroutineScope {
-            chunk
-              .map { id ->
-                async(Dispatchers.IO) {
-                  try {
-                    getVideosInFolder(
-                      context = context,
-                      bucketId = id,
-                      includeAudioOverride = includeAudioOverride,
-                      scope = scope,
-                      // Republish a folder's own progress as it arrives rather than only once the
-                      // folder is finished, so one slow folder does not hold the list back.
-                      onSnapshot =
-                        if (onSnapshot == null) {
-                          null
-                        } else { partial ->
-                          val running =
-                            synchronized(resultLock) {
-                              absorb(partial)
-                              result.values.toList()
-                            }
-                          onSnapshot(running)
-                        },
-                    )
-                  } catch (cancellation: CancellationException) {
-                    // Never absorbed: swallowing this would keep a superseded scan alive.
-                    throw cancellation
-                  } catch (error: Exception) {
-                    // Per folder, not per library. A removed SD card or a directory that lost its
-                    // permission is expected noise, and one of those emptying the whole list would
-                    // be far worse than a library that is missing a folder.
-                    Log.w(TAG, "Unable to scan folder $id", error)
-                    emptyList()
-                  }
-                }
-              }.awaitAll()
-          }
-        val running =
-          synchronized(resultLock) {
-            absorb(resolved.flatten())
-            result.values.toList()
-          }
-        onSnapshot?.invoke(running)
-      }
-
-      synchronized(resultLock) { result.values.toList() }
+      result.values.toList()
     }
+
+  private fun addUniqueMedia(
+    result: MutableMap<String, Video>,
+    media: Video,
+  ) {
+    // A granted document and its MediaStore row are the same file; key both by real path.
+    val key =
+      if (BuildConfig.SCOPED_STORAGE_ONLY && ScopedHiddenFolderScanner.isScopedFolder(media.path)) {
+        ScopedHiddenFolderScanner.localPathOf(media.uri)?.let(::mediaPathKey)
+          ?: ScopedHiddenFolderScanner.documentKey(media.uri)
+      } else {
+        mediaPathKey(media.path) ?: media.path
+      }
+    val existing = result[key]
+    if (existing == null || shouldReplaceMedia(existing, media)) result[key] = media
+  }
 
   private fun shouldReplaceMedia(
     existing: Video,
@@ -825,143 +1015,37 @@ object MediaFileRepository : KoinComponent {
     )
   }
 
-  private fun createVideoFromFileWithMetadata(
-    file: File,
-    bucketId: String,
-    bucketDisplayName: String,
-    metadata: MediaInfoOps.VideoMetadata?,
-  ): Video {
-    val path = file.absolutePath
-    val displayName = file.name
-    val title = file.nameWithoutExtension
-    val dateModified = file.lastModified() / 1000
-
-    val extension = file.extension.lowercase()
-    val mimeType = FileTypeUtils.getMimeTypeFromExtension(extension)
-    val uri = Uri.fromFile(file)
-
-    // Use pre-fetched metadata
-    var size = file.length()
-    var duration = 0L
-    var width = 0
-    var height = 0
-    var fps = 0f
-
-    metadata?.let {
-      if (it.sizeBytes > 0) size = it.sizeBytes
-      duration = it.durationMs
-      width = it.width
-      height = it.height
-      fps = it.fps
-    }
-    val hasEmbeddedSubtitles = metadata?.hasEmbeddedSubtitles ?: false
-    val subtitleCodec = metadata?.subtitleCodec ?: ""
-
-    return Video(
-      id = path.hashCode().toLong(),
-      title = title,
-      displayName = displayName,
-      path = path,
-      uri = uri,
-      duration = duration,
-      durationFormatted = VideoScanUtils.formatDuration(duration),
-      size = size,
-      sizeFormatted = VideoScanUtils.formatFileSize(size),
-      dateModified = dateModified,
-      dateAdded = dateModified,
-      mimeType = mimeType,
-      bucketId = bucketId,
-      bucketDisplayName = bucketDisplayName,
-      width = width,
-      height = height,
-      fps = fps,
-      resolution = VideoScanUtils.formatResolutionWithFps(width, height, fps),
-      hasEmbeddedSubtitles = hasEmbeddedSubtitles,
-      subtitleCodec = subtitleCodec,
-    )
-  }
-
-
-  /**
-   * Every video in the library, listed folder by folder.
-   *
-   * Deliberately not "list the folders, then list their videos". The first phase is what decides how
-   * long the user waits, because nothing can be shown until the whole folder list exists. Instead
-   * each folder is scanned the moment it is discovered, so the first files appear while the folder
-   * scan is still running.
-   *
-   * @param onSnapshot invoked with the library as it accumulates.
-   */
   suspend fun getAllVideos(
     context: Context,
     includeAudioOverride: Boolean? = null,
-    onSnapshot: (suspend (List<Video>) -> Unit)? = null,
+    deferFileMetadata: Boolean = false,
   ): List<Video> =
     withContext(Dispatchers.IO) {
-      val videos = linkedMapOf<String, Video>()
-      val videosLock = Any()
-      val scanned = hashSetOf<String>()
-      val pending = ArrayDeque<String>()
-
-      suspend fun publishRunning() {
-        val running = synchronized(videosLock) { videos.values.toList() }
-        onSnapshot?.invoke(running)
-      }
-
-      // Buckets still waiting for a scan slot. Drained in chunks so folders are scanned in parallel
-      // the way a whole-library scan always has, while discovery stays ahead of it.
-      suspend fun drain(force: Boolean) {
-        while (pending.size >= BUCKET_SCAN_CHUNK_SIZE || (force && pending.isNotEmpty())) {
-          val chunk = pending.take(BUCKET_SCAN_CHUNK_SIZE)
-          repeat(BUCKET_SCAN_CHUNK_SIZE) { pending.removeFirst() }
-          getVideosForBuckets(
-            context = context,
-            bucketIds = chunk.toSet(),
-            includeAudioOverride = includeAudioOverride,
-            scope = HiddenScanScope.LIBRARY,
-            // Always wired, because this is what fills [videos]; publishing is what makes it
-            // optional. What comes back covers this chunk only, so it is merged into the running
-            // total before the consumer hears about it: publishing it directly would make the list
-            // shrink every time a chunk finished.
-            onSnapshot = { chunkVideos ->
-              synchronized(videosLock) {
-                chunkVideos.forEach { videos[mediaPathKey(it.path) ?: it.path] = it }
-              }
-              publishRunning()
-            },
-          )
-        }
-      }
-
-      suspend fun scan(found: List<VideoFolder>) {
-        for (folder in found) {
-          // The MediaStore phase and the indexed hidden-folder phase report the same folder, and
-          // the hidden pass is not exhaustive; scanning one twice would double its cost.
-          if (scanned.add(folder.bucketId.lowercase(Locale.ROOT))) {
-            pending.addLast(folder.bucketId)
-          }
-        }
-        drain(force = false)
-      }
-
-      scan(
-        getAllVideoFoldersFast(
-          context = context,
+      val scopedMedia = hashMapOf<String, List<Video>>()
+      val grantOnlyMedia = mutableListOf<Video>()
+      val folders =
+        getAllVideoFolders(
+          context,
           includeAudioOverride = includeAudioOverride,
           scope = HiddenScanScope.LIBRARY,
-          // Scan each folder while the folder scan that found it is still running.
-          onSnapshot = if (onSnapshot == null) null else { found -> scan(found) },
-        ),
-      )
-      scan(
-        FolderViewScanner.getIndexedNoMediaFolders(
-          currentScanOptions(includeAudioOverride),
-          database.directoryScanDao(),
-        ),
-      )
-      drain(force = true)
-      publishRunning()
-      synchronized(videosLock) { videos.values.toList() }
+          onScopedFolderMedia = { bucketId, media -> scopedMedia[bucketId] = media },
+          onGrantOnlyMedia = { media -> grantOnlyMedia += media },
+        )
+      val (scoped, local) = folders.map { it.bucketId }.partition(ScopedHiddenFolderScanner::isScopedFolder)
+      val localVideos =
+        VideoScanUtils.getVideosInFolders(
+          context,
+          local,
+          currentScanOptions(includeAudioOverride, HiddenScanScope.LIBRARY),
+          deferFileMetadata = deferFileMetadata,
+        )
+      val result = linkedMapOf<String, Video>()
+      localVideos.forEach { addUniqueMedia(result, it) }
+      for (bucketId in scoped) {
+        scopedMedia[bucketId].orEmpty().forEach { addUniqueMedia(result, it) }
+      }
+      grantOnlyMedia.forEach { addUniqueMedia(result, it) }
+      result.values.toList()
     }
 
   // =============================================================================
@@ -994,8 +1078,6 @@ object MediaFileRepository : KoinComponent {
    * OPTIMIZED: Uses UnifiedMediaScanner for fast, consistent results
    * @param showAllFileTypes If true, shows all files. If false, shows only videos.
    * @param useFastCount If true, uses fast shallow counting (immediate children only). If false, uses deep recursive counting.
-   * @param onSnapshot invoked with the directory's contents as they are found: the subfolders first,
-   *   since those come from a cache, then each video as the scan reaches it.
    */
   suspend fun scanDirectory(
     context: Context,
@@ -1003,28 +1085,35 @@ object MediaFileRepository : KoinComponent {
     showAllFileTypes: Boolean = false,
     useFastCount: Boolean = false,
     forceFileSystemCheck: Boolean = false,
-    onSnapshot: (suspend (List<FileSystemItem>) -> Unit)? = null,
+    deferFileMetadata: Boolean = false,
   ): Result<List<FileSystemItem>> =
     withContext(Dispatchers.IO) {
       try {
         val scanOptions = currentScanOptions(scope = HiddenScanScope.TREE)
         val scopedFolders = scopedTreeFolders(context, forceRefresh = forceFileSystemCheck)
-        val extraFolders = scopedFolders.toExtraTreeFolders()
+        val extraFolders = scopedFolders?.extraFolders.orEmpty()
         val directory = File(path)
-        val indexedDirectory = if (BuildConfig.SCOPED_STORAGE_ONLY) {
-          TreeViewScanner.getFolderDataRecursive(
-            context,
-            path,
-            scanOptions,
-            forceFileSystemCheck,
-            extraFolders = extraFolders,
-          )
-        } else {
-          null
-        }
+        val isDirectory = directory.isDirectory
+        val (showNewLabels, thresholdDays, playedMediaTitles, newLabelOverrides) = getTreeViewNewBadgeParams()
+        val indexedDirectory =
+          if (BuildConfig.SCOPED_STORAGE_ONLY && !isDirectory) {
+            TreeViewScanner.getFolderDataRecursive(
+              context = context,
+              folderPath = path,
+              options = scanOptions,
+              forceFileSystemCheck = forceFileSystemCheck,
+              playedMediaTitles = playedMediaTitles,
+              showNewLabels = showNewLabels,
+              thresholdDays = thresholdDays,
+              newLabelOverrides = newLabelOverrides,
+              extraFolders = extraFolders,
+            )
+          } else {
+            null
+          }
 
         // Validation checks
-        if (!directory.exists() && indexedDirectory == null) {
+        if (!isDirectory && !directory.exists() && indexedDirectory == null) {
           return@withContext Result.failure(Exception("Directory does not exist: $path"))
         }
 
@@ -1032,84 +1121,33 @@ object MediaFileRepository : KoinComponent {
           return@withContext Result.failure(Exception("Cannot read directory: $path"))
         }
 
-        if (!directory.isDirectory && indexedDirectory == null) {
+        if (!isDirectory && indexedDirectory == null) {
           return@withContext Result.failure(Exception("Path is not a directory: $path"))
         }
 
         val items = mutableListOf<FileSystemItem>()
 
-        // Fast first pass, and only when someone is watching.
-        //
-        // The two passes below are both slow: the tree index is a recursive walk, and the video
-        // scan is a MediaStore query plus metadata. Neither is needed to know that a directory
-        // contains "Movies" and "Recordings", which is what listFiles answers in one read. Without
-        // this a launch into tree mode shows nothing until the whole tree has been indexed.
-        //
-        // Filtered exactly as the authoritative pass filters, so an entry that appears here is an
-        // entry that will still be there when the real result replaces this list.
-        if (onSnapshot != null) {
-          val noMediaPathFilter = NoMediaPathFilter(scanOptions)
-          val quick = mutableListOf<FileSystemItem>()
-          for (file in directory.listFiles().orEmpty()) {
-            currentCoroutineContext().ensureActive()
-            when {
-              file.isDirectory -> {
-                if (!FileFilterUtils.shouldSkipFolder(file, scanOptions, noMediaPathFilter)) {
-                  quick.add(
-                    FileSystemItem.Folder(
-                      name = file.name,
-                      path = file.absolutePath,
-                      lastModified = file.lastModified(),
-                    ),
-                  )
-                }
-              }
-              file.isFile -> {
-                if (FileFilterUtils.shouldSkipFile(file, scanOptions, noMediaPathFilter)) {
-                  continue
-                }
-                if (!FileTypeUtils.isSupportedMediaFile(file, scanOptions)) continue
-                val isAudio = FileTypeUtils.isAudioFile(file)
-                val durationMs = if (isAudio) FileTypeUtils.getDurationMs(file) else 0L
-                if (isAudio && durationMs / 1000 < scanOptions.minimumAudioDurationSeconds) continue
-                quick.add(
-                  toVideoItem(
-                    createVideoFromFileWithMetadata(
-                      file = file,
-                      bucketId = directory.absolutePath,
-                      bucketDisplayName = directory.name,
-                      metadata = null,
-                    ).copy(isAudio = isAudio),
-                  ),
-                )
-              }
-            }
-          }
-          if (quick.isNotEmpty()) onSnapshot(quick)
-        }
-
         // Get folders using TreeViewScanner (instant from cache)
-        val (showNewLabels, thresholdDays, playedMediaTitles, newLabelOverrides) = getTreeViewNewBadgeParams()
         val folders =
           TreeViewScanner.getFoldersInDirectory(
             context = context,
             parentPath = path,
             options = scanOptions,
-            forceFileSystemCheck = forceFileSystemCheck,
+            forceFileSystemCheck = forceFileSystemCheck && indexedDirectory == null,
             playedMediaTitles = playedMediaTitles,
             showNewLabels = showNewLabels,
             thresholdDays = thresholdDays,
             maxAutoFlattenLevels = browserPreferences.treeFlattenDepth.get().maxLevels,
             newLabelOverrides = newLabelOverrides,
-            blacklistedPaths = foldersPreferences.blacklistedFolders.get(),
             extraFolders = extraFolders,
           )
         val rootKeys = storageRootKeys(context)
         val hiddenMemo = hashMapOf<String, Boolean>()
+
         fun isHiddenFolder(folderPath: String): Boolean =
           if (BuildConfig.SCOPED_STORAGE_ONLY) {
             // Scoped storage cannot see .nomedia files; a granted hidden folder marks its subtree.
-            scopedFolders.any { isMediaPathInFolder(folderPath, it.path) }
+            scopedFolders?.isHidden(folderPath) == true
           } else {
             isHiddenStoragePath(folderPath, scanOptions.normalizedHiddenFolderMarkerNames, rootKeys, hiddenMemo)
           }
@@ -1128,49 +1166,45 @@ object MediaFileRepository : KoinComponent {
             ),
           )
         }
-        // The subfolders are known before a single file has been read, and they are what a user
-        // opening a directory is usually looking for. Publishing them here means the screen has
-        // something to show while the files are still being found.
-        onSnapshot?.invoke(items.toList())
 
-        // Get videos in current directory.
-        //
-        // Best effort on purpose: a directory the scan cannot read fully still has folders worth
-        // showing, and turning that into a failed Result would empty the screen over one bad
-        // subdirectory. The scan reports its own failures to a caller watching it.
+        // Get videos in current directory
         val videos =
-          try {
-            VideoScanUtils.getVideosInFolder(
-              context = context,
-              folderPath = path,
-              options = scanOptions,
-              forceFileSystemCheck = forceFileSystemCheck,
-              onSnapshot =
-                if (onSnapshot == null) {
-                  null
-                } else { partial ->
-                  // Published against the folder list rather than [items], which is still being
-                  // built: appending here and rebuilding later would duplicate every video.
-                  onSnapshot(items + partial.map(::toVideoItem))
-                },
-            )
-          } catch (cancelled: CancellationException) {
-            throw cancelled
-          } catch (error: Exception) {
-            Log.e(TAG, "Error listing media in directory: $path", error)
-            emptyList()
-          }
-        // MediaStore has nothing for a granted hidden folder; its items come through its grant.
+          VideoScanUtils.getVideosInFolder(
+            context,
+            path,
+            scanOptions,
+            forceFileSystemCheck,
+            deferFileMetadata,
+          )
+        // MediaStore has nothing for a granted hidden folder; its items come through its grant. A
+        // folder MediaStore lists can still hold files only its grant shows.
         val pathKey = storagePathKey(path)
+        val listed = videos.mapTo(hashSetOf()) { it.displayName.lowercase(Locale.ROOT) }
         val grantedVideos =
-          scopedFolders
-            .firstOrNull { storagePathKey(it.path) == pathKey }
-            ?.let { scoped ->
-              val listed = videos.mapTo(hashSetOf()) { it.displayName }
+          (
+            scopedFolders?.byPath?.get(pathKey)?.let { scoped ->
               getVideosInFolder(context, scoped.folder.bucketId, scope = HiddenScanScope.TREE)
-                .filterNot { it.displayName in listed }
-            }.orEmpty()
-        (videos + grantedVideos).forEach { items.add(toVideoItem(it)) }
+            } ?: pathKey?.let { key -> scopedFolders?.grantOnly?.get(key)?.media }
+          ).orEmpty()
+            .filterNot { it.displayName.lowercase(Locale.ROOT) in listed }
+        (videos + grantedVideos).forEach { video ->
+          items.add(
+            FileSystemItem.VideoFile(
+              name = video.displayName,
+              path = video.path,
+              lastModified =
+                if (video.path.startsWith(
+                    "content://",
+                  )
+                ) {
+                  video.dateModified * 1000L
+                } else {
+                  File(video.path).lastModified()
+                },
+              video = video,
+            ),
+          )
+        }
 
         Result.success(items)
       } catch (error: kotlinx.coroutines.CancellationException) {
@@ -1185,49 +1219,51 @@ object MediaFileRepository : KoinComponent {
     }
 
   /**
-   * The scan already knows when a file changed, so the tree does not stat it again. One stat per
-   * video is a round trip through FUSE on every file in the directory.
+   * Gets all storage volume roots with recursive video counts
    */
-  private fun toVideoItem(video: Video): FileSystemItem.VideoFile =
-    FileSystemItem.VideoFile(
-      name = video.displayName,
-      path = video.path,
-      lastModified = video.dateModified * 1000L,
-      video = video,
-    )
-
-/**
- * Gets all storage volume roots with recursive video counts
- *
- * The volumes themselves are cheap to enumerate; the recursive counts are a walk of everything on
- * them. So the list is published before any counting starts, and again after each volume finishes.
- * A storage picker that waits for the counts shows nothing at all on a large library, and it does
- * not need the counts to let someone pick a volume.
- *
- * @param includeCounts set false by a caller that only needs the volumes.
- * @param onSnapshot invoked with the roots as they are known, starting with zero counts.
- */
-suspend fun getStorageRoots(
+  suspend fun getStorageRoots(
     context: Context,
     forceFileSystemCheck: Boolean = false,
-    includeCounts: Boolean = true,
-    onSnapshot: (suspend (List<FileSystemItem.Folder>) -> Unit)? = null,
   ): List<FileSystemItem.Folder> =
     withContext(Dispatchers.IO) {
       val roots = mutableListOf<FileSystemItem.Folder>()
 
       try {
+        val (showNewLabels, thresholdDays, playedMediaTitles, newLabelOverrides) = getTreeViewNewBadgeParams()
+        val extraFolders = scopedTreeFolders(context, forceRefresh = forceFileSystemCheck)?.extraFolders.orEmpty()
+        // Every root is read from the same tree, so one forced rebuild serves them all.
+        var forceRebuild = forceFileSystemCheck
+
         // Primary storage (internal)
         val primaryStorage = Environment.getExternalStorageDirectory()
         if (BuildConfig.SCOPED_STORAGE_ONLY || (primaryStorage.exists() && primaryStorage.canRead())) {
           val primaryPath = primaryStorage.absolutePath
+
+          // Get recursive count for this storage root
+          val folderData =
+            TreeViewScanner.getFolderDataRecursive(
+              context,
+              primaryPath,
+              currentScanOptions(scope = HiddenScanScope.TREE),
+              forceRebuild,
+              playedMediaTitles,
+              showNewLabels,
+              thresholdDays,
+              newLabelOverrides,
+              extraFolders,
+            )
+          forceRebuild = false
 
           roots.add(
             FileSystemItem.Folder(
               name = INTERNAL_STORAGE_LABEL,
               path = primaryPath,
               lastModified = primaryStorage.lastModified(),
+              videoCount = folderData?.videoCount ?: 0,
+              totalSize = folderData?.totalSize ?: 0L,
+              totalDuration = folderData?.totalDuration ?: 0L,
               hasSubfolders = true,
+              newCount = folderData?.newCount ?: 0,
             ),
           )
         }
@@ -1241,55 +1277,40 @@ suspend fun getStorageRoots(
             if (BuildConfig.SCOPED_STORAGE_ONLY || (volumeDir.exists() && volumeDir.canRead())) {
               val volumeName = volume.getDescription(context)
 
+              // Get recursive count for this storage root
+              val folderData =
+                TreeViewScanner.getFolderDataRecursive(
+                  context,
+                  volumePath,
+                  currentScanOptions(scope = HiddenScanScope.TREE),
+                  forceRebuild,
+                  playedMediaTitles,
+                  showNewLabels,
+                  thresholdDays,
+                  newLabelOverrides,
+                  extraFolders,
+                )
+              forceRebuild = false
+
               roots.add(
                 FileSystemItem.Folder(
                   name = volumeName,
                   path = volumeDir.absolutePath,
                   lastModified = volumeDir.lastModified(),
+                  videoCount = folderData?.videoCount ?: 0,
+                  totalSize = folderData?.totalSize ?: 0L,
+                  totalDuration = folderData?.totalDuration ?: 0L,
                   hasSubfolders = true,
+                  newCount = folderData?.newCount ?: 0,
                 ),
               )
             }
           }
         }
-
-        onSnapshot?.invoke(roots.toList())
-
-        if (includeCounts) {
-          val (showNewLabels, thresholdDays, playedMediaTitles, newLabelOverrides) = getTreeViewNewBadgeParams()
-          val extraFolders = scopedTreeFolders(context, forceRefresh = forceFileSystemCheck).toExtraTreeFolders()
-          for (index in roots.indices) {
-            currentCoroutineContext().ensureActive()
-            val root = roots[index]
-            val folderData =
-              TreeViewScanner.getFolderDataRecursive(
-                context,
-                root.path,
-                currentScanOptions(scope = HiddenScanScope.TREE),
-                forceFileSystemCheck,
-                playedMediaTitles,
-                showNewLabels,
-                thresholdDays,
-                newLabelOverrides,
-                extraFolders,
-              )
-            if (folderData == null) continue
-            roots[index] =
-              root.copy(
-                videoCount = folderData.videoCount,
-                totalSize = folderData.totalSize,
-                totalDuration = folderData.totalDuration,
-                newCount = folderData.newCount,
-              )
-            onSnapshot?.invoke(roots.toList())
-          }
-        }
-      } catch (cancelled: CancellationException) {
-        throw cancelled
       } catch (e: Exception) {
         Log.e(TAG, "Error getting storage roots", e)
       }
 
-      roots.toList()
+      roots
     }
 }

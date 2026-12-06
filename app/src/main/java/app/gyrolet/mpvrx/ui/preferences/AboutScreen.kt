@@ -15,7 +15,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.ImageView
-import app.gyrolet.mpvrx.ui.components.AppToast as Toast
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -50,7 +49,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -61,23 +59,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.R
+import app.gyrolet.mpvrx.domain.update.UpdateManager
 import app.gyrolet.mpvrx.presentation.crash.CrashActivity.Companion.collectDeviceInfo
 import app.gyrolet.mpvrx.ui.components.IconSwitch
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
+import app.gyrolet.mpvrx.ui.preferences.components.SwitchPreference
 import app.gyrolet.mpvrx.ui.update.UpdateViewModel
 import app.gyrolet.mpvrx.ui.utils.LocalBackStack
 import app.gyrolet.mpvrx.ui.utils.navigateTo
 import app.gyrolet.mpvrx.ui.utils.popSafely
 import app.gyrolet.mpvrx.utils.clipboard.SafeClipboard
-import java.util.Locale
 import kotlinx.serialization.Serializable
+import java.util.Locale
 
 @Serializable
 object AboutScreen : ScrollableSettingsScreen {
@@ -87,9 +88,14 @@ object AboutScreen : ScrollableSettingsScreen {
   override fun Content() {
     val context = LocalContext.current
     val backstack = LocalBackStack.current
-    val packageManager: PackageManager = context.packageManager
-    val packageInfo = packageManager.getPackageInfo(context.packageName, 0)
-    val versionName = packageInfo.versionName?.substringBefore('-') ?: BuildConfig.VERSION_NAME
+    // A binder call to the package manager, and the installed version cannot change while this shows.
+    val versionName =
+      remember(context) {
+        context.packageManager
+          .getPackageInfo(context.packageName, 0)
+          .versionName
+          ?.substringBefore('-') ?: BuildConfig.VERSION_NAME
+      }
     val buildType = BuildConfig.BUILD_TYPE
     val githubRepoUrl = stringResource(R.string.github_repo_url)
     val privacyPolicyUrl = stringResource(R.string.privacy_policy_url)
@@ -217,7 +223,10 @@ object AboutScreen : ScrollableSettingsScreen {
 
               Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens.spacing),
+                horizontalArrangement =
+                  Arrangement.spacedBy(
+                    app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens.spacing,
+                  ),
               ) {
                 val btnContainer = cs.primary
                 val btnContent = cs.onPrimary
@@ -355,134 +364,29 @@ object AboutScreen : ScrollableSettingsScreen {
 
         Spacer(Modifier.height(8.dp))
 
-        // Support / Donation Section
-        if (!BuildConfig.IS_PLAY_STORE_BUILD) PreferenceSectionHeader(position = PreferenceSectionPosition.First, title = stringResource(R.string.pref_section_support))
-        if (!BuildConfig.IS_PLAY_STORE_BUILD) PreferenceCard {
-          Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Icon(
-                imageVector = Icons.RoundedFilled.MonetizationOn,
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-                tint = cs.error,
-              )
-              Spacer(Modifier.width(10.dp))
-              Text(
-                text =
-                  androidx.compose.ui.res
-                    .stringResource(app.gyrolet.mpvrx.R.string.ui_buy_me_a_coffee),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = cs.onSurface,
-              )
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-              text =
-                androidx.compose.ui.res.stringResource(
-                  app.gyrolet.mpvrx.R.string.ui_if_you_enjoy_mpvrx_consider_supporting_its_development_every_bit,
-                ),
-              style = MaterialTheme.typography.bodyMedium,
-              color = cs.onSurfaceVariant,
-            )
-          }
-          Surface(
-              shape = RoundedCornerShape(12.dp),
-              color = cs.primaryContainer.copy(alpha = 0.4f),
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-              Row(
-                modifier =
-                  Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                      SafeClipboard.copyPlainText(
-                        context = context,
-                        label = "mpvrx_upi_id",
-                        text = "panditritesh2001@okhdfcbank",
-                      )
-                    }.padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text =
-                      androidx.compose.ui.res
-                        .stringResource(app.gyrolet.mpvrx.R.string.ui_upi_id),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.outline,
-                  )
-                  Spacer(Modifier.height(2.dp))
-                  Text(
-                    text =
-                      androidx.compose.ui.res.stringResource(
-                        app.gyrolet.mpvrx.R.string.ui_panditritesh2001_okhdfcbank,
-                      ),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = cs.onSurface,
-                  )
-                }
-                Icon(
-                  imageVector = Icons.RoundedFilled.ContentCopy,
-                  contentDescription =
-                    androidx.compose.ui.res.stringResource(
-                      app.gyrolet.mpvrx.R.string.ui_copy_upi_id,
-                    ),
-                  modifier = Modifier.size(20.dp),
-                  tint = cs.primary,
-                )
-              }
-            }
-          Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Button(
-              onClick = {
-                try {
-                  val upiIntent =
-                    Intent(
-                      Intent.ACTION_VIEW,
-                      "upi://pay?pa=panditritesh2001@okhdfcbank&pn=Ritesh%20Pandit&cu=INR".toUri(),
-                    )
-                  context.startActivity(upiIntent)
-                } catch (_: Exception) {
-                  Toast
-                    .makeText(
-                      context,
-                      context.getString(app.gyrolet.mpvrx.R.string.ui_no_upi_app_found),
-                      Toast.LENGTH_SHORT,
-                    ).show()
-                }
-              },
-              modifier = Modifier.fillMaxWidth().height(50.dp),
-              shape = RoundedCornerShape(12.dp),
-              colors =
-                ButtonDefaults.buttonColors(
-                  containerColor = cs.error,
-                  contentColor = cs.onError,
-                ),
-              elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-            ) {
-              Icon(Icons.RoundedFilled.MonetizationOn, null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(8.dp))
-              Text(
-                androidx.compose.ui.res
-                  .stringResource(app.gyrolet.mpvrx.R.string.ui_send_love),
-                fontWeight = FontWeight.SemiBold,
-              )
-            }
-          }
-        }
-
-        if (!BuildConfig.IS_PLAY_STORE_BUILD) Spacer(Modifier.height(8.dp))
-
         // Updates Section (only show if update feature is enabled)
         if (BuildConfig.ENABLE_UPDATE_FEATURE && updateViewModel != null) {
-          PreferenceSectionHeader(position = PreferenceSectionPosition.Middle, title = stringResource(R.string.pref_section_updates))
+          PreferenceSectionHeader(
+            position = PreferenceSectionPosition.First,
+            title = stringResource(R.string.pref_section_updates),
+          )
           PreferenceCard {
             val isAutoUpdateEnabled by updateViewModel.isAutoUpdateEnabled.collectAsState()
             val isAutoInstallEnabled by updateViewModel.isAutoInstallEnabled.collectAsState()
-            Row(
+            val usesCiUpdates by updateViewModel.usesCiUpdates.collectAsState()
+            if (UpdateManager.supportsCiUpdates) {
+              val updateState by updateViewModel.uiState.collectAsState()
+              SwitchPreference(
+                title = { Text(stringResource(R.string.update_use_ci_builds)) },
+                summary = { Text(stringResource(R.string.update_use_ci_builds_summary)) },
+                value = usesCiUpdates,
+                onValueChange = updateViewModel::toggleCiUpdates,
+                enabled = !updateState.isDownloading && !updateState.isInstalling && !updateState.awaitingApproval,
+                modifier = Modifier.settingsSearchTarget(R.string.update_use_ci_builds),
+              )
+            }
+            if (!usesCiUpdates) {
+              Row(
                 modifier =
                   Modifier
                     .fillMaxWidth()
@@ -492,24 +396,16 @@ object AboutScreen : ScrollableSettingsScreen {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
               ) {
-                Column(
-                  modifier = Modifier.weight(1f),
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                   Text(
-                    text =
-                      androidx.compose.ui.res.stringResource(
-                        app.gyrolet.mpvrx.R.string.ui_auto_check_for_updates,
-                      ),
+                    text = stringResource(R.string.ui_auto_check_for_updates),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = cs.onSurface,
                   )
                   Spacer(modifier = Modifier.height(2.dp))
                   Text(
-                    text =
-                      androidx.compose.ui.res.stringResource(
-                        app.gyrolet.mpvrx.R.string.ui_check_on_startup,
-                      ),
+                    text = stringResource(R.string.ui_check_on_startup),
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.outline,
                   )
@@ -519,49 +415,55 @@ object AboutScreen : ScrollableSettingsScreen {
                   onCheckedChange = { updateViewModel.toggleAutoUpdate(it) },
                 )
               }
+            }
 
-
-              if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                Row(
-                  modifier = Modifier.fillMaxWidth()
+            if (!usesCiUpdates && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+              Row(
+                modifier =
+                  Modifier
+                    .fillMaxWidth()
                     .settingsSearchTarget(R.string.update_auto_install)
-                    .clickable { updateViewModel.toggleAutoInstall(!isAutoInstallEnabled) }.padding(16.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                  Text(
-                    text = stringResource(R.string.update_auto_install),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurface,
-                  )
-                  IconSwitch(checked = isAutoInstallEnabled, onCheckedChange = { updateViewModel.toggleAutoInstall(it) })
-                }
+                    .clickable { updateViewModel.toggleAutoInstall(!isAutoInstallEnabled) }
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  text = stringResource(R.string.update_auto_install),
+                  modifier = Modifier.weight(1f),
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = cs.onSurface,
+                )
+                IconSwitch(
+                  checked = isAutoInstallEnabled,
+                  onCheckedChange = { updateViewModel.toggleAutoInstall(it) },
+                )
               }
+            }
 
-              Column(modifier = Modifier.padding(16.dp)) {
-                Button(
-                  onClick = { updateViewModel.checkForUpdate(manual = true) },
-                  modifier = Modifier.fillMaxWidth().height(50.dp),
-                  shape = RoundedCornerShape(12.dp),
-                  colors =
-                    ButtonDefaults.buttonColors(
-                      containerColor = cs.secondaryContainer,
-                      contentColor = cs.onSecondaryContainer,
-                    ),
-                  elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
-                ) {
-                  Icon(Icons.RoundedFilled.Update, null, modifier = Modifier.size(18.dp))
-                  Spacer(Modifier.width(8.dp))
-                  Text(
-                    androidx.compose.ui.res.stringResource(
-                      app.gyrolet.mpvrx.R.string.ui_check_for_updates_now,
-                    ),
-                    fontWeight = FontWeight.SemiBold,
-                  )
-                }
+            Column(modifier = Modifier.padding(16.dp)) {
+              Button(
+                onClick = { updateViewModel.checkForUpdate(manual = true) },
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors =
+                  ButtonDefaults.buttonColors(
+                    containerColor = cs.secondaryContainer,
+                    contentColor = cs.onSecondaryContainer,
+                  ),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+              ) {
+                Icon(Icons.RoundedFilled.Update, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                  androidx.compose.ui.res.stringResource(
+                    app.gyrolet.mpvrx.R.string.ui_check_for_updates_now,
+                  ),
+                  fontWeight = FontWeight.SemiBold,
+                )
               }
+            }
           }
 
           Spacer(Modifier.height(8.dp))
@@ -571,12 +473,18 @@ object AboutScreen : ScrollableSettingsScreen {
         PreferenceSectionHeader(title = stringResource(R.string.tmdb_artwork_title))
         PreferenceCard {
           Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.tmdb_logo), "TMDB",
-              Modifier.padding(bottom = 12.dp))
+            androidx.compose.foundation.Image(
+              androidx.compose.ui.res.painterResource(R.drawable.tmdb_logo),
+              "TMDB",
+              Modifier.padding(bottom = 12.dp),
+            )
             Text(stringResource(R.string.tmdb_artwork_attribution), style = MaterialTheme.typography.bodySmall)
           }
         }
-        PreferenceSectionHeader(position = PreferenceSectionPosition.Last, title = stringResource(R.string.pref_section_system))
+        PreferenceSectionHeader(
+          position = PreferenceSectionPosition.Last,
+          title = stringResource(R.string.pref_section_system),
+        )
 
         val systemStats = remember { collectSystemStats(context) }
         PreferenceCard {

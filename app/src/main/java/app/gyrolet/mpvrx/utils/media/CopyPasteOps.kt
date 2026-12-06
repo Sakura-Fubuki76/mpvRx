@@ -18,11 +18,11 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import android.util.Log
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.documentfile.provider.DocumentFile
 import app.gyrolet.mpvrx.domain.media.model.Video
 import app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
+import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.utils.permission.PermissionUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object CopyPasteOps {
   private const val TAG = "CopyPasteOps"
   private const val BUFFER_SIZE = 8 * 1024 // 8KB buffer for file operations
+  private const val PROGRESS_PUBLISH_INTERVAL_NANOS = 50_000_000L
   private const val MAX_FILENAME_ATTEMPTS = 1000
 
   // ============================================================================
@@ -83,6 +84,8 @@ object CopyPasteOps {
 
   private val _operationProgress = MutableStateFlow(FileOperationProgress())
   val operationProgress: StateFlow<FileOperationProgress> = _operationProgress.asStateFlow()
+
+  @Volatile private var lastProgressPublishNanos = 0L
 
   private val isCancelled = AtomicBoolean(false)
 
@@ -337,22 +340,26 @@ object CopyPasteOps {
         if (!space.fits) return@withContext notEnoughSpace(context, space)
 
         resetOperation()
-        val copiedUris = performTreeCopyOperation(
-          context, videos, destinationTreeUri,
-          completeOnCopy = !app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY,
-        )
+        val copiedUris =
+          performTreeCopyOperation(
+            context,
+            videos,
+            destinationTreeUri,
+            completeOnCopy = !app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY,
+          )
 
         // Delete all source files in a single batch to show one permission dialog
         checkCancellation()
         val moved = mutableListOf<Video>()
-        val (deleted, failed) = if (app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY) {
-          PermissionUtils.StorageOps.deleteScopedVideosForMove(context, videos) {
-            moved += it
-            onMoved(it)
+        val (deleted, failed) =
+          if (app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY) {
+            PermissionUtils.StorageOps.deleteScopedVideosForMove(context, videos) {
+              moved += it
+              onMoved(it)
+            }
+          } else {
+            PermissionUtils.StorageOps.deleteVideos(context, videos, onMoved)
           }
-        } else {
-          PermissionUtils.StorageOps.deleteVideos(context, videos, onMoved)
-        }
         if (app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY) {
           moved.forEach { video ->
             val newUri = copiedUris[videos.indexOf(video)]
@@ -800,7 +807,12 @@ object CopyPasteOps {
     return current
   }
 
-  private fun deviceId(file: File): Long? = runCatching { android.system.Os.stat(file.absolutePath).st_dev }.getOrNull()
+  private fun deviceId(file: File): Long? =
+    runCatching {
+      android.system.Os
+        .stat(file.absolutePath)
+        .st_dev
+    }.getOrNull()
 
   private fun availableBytes(directory: File): Long? =
     runCatching { StatFs(directory.absolutePath).availableBytes }.getOrNull()
@@ -1130,10 +1142,21 @@ object CopyPasteOps {
     bytesProcessed: Long,
     totalBytes: Long,
   ) {
+    // Copies report every buffer. Publishing each one allocated a snapshot per 8 KB and recomposed
+    // the screens observing it every frame; a new or finished file still shows at once.
+    val published = _operationProgress.value
+    val now = System.nanoTime()
+    if (currentFileIndex == published.currentFileIndex &&
+      (currentFileProgress < 1f || published.currentFileProgress >= 1f) &&
+      now - lastProgressPublishNanos < PROGRESS_PUBLISH_INTERVAL_NANOS
+    ) {
+      return
+    }
+    lastProgressPublishNanos = now
     val overallProgress = if (totalBytes > 0) bytesProcessed.toFloat() / totalBytes else 0f
 
     _operationProgress.value =
-      _operationProgress.value.copy(
+      published.copy(
         currentFile = currentFile,
         currentFileIndex = currentFileIndex,
         totalFiles = totalFiles,

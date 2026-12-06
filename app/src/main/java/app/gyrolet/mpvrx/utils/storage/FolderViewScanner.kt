@@ -12,11 +12,10 @@ package app.gyrolet.mpvrx.utils.storage
 import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
-import android.util.Log
 import app.gyrolet.mpvrx.database.dao.DirectoryScanDao
 import app.gyrolet.mpvrx.database.entities.DirectoryScanEntity
 import app.gyrolet.mpvrx.domain.media.model.VideoFolder
-import app.gyrolet.mpvrx.utils.media.ProgressiveResultsPublisher
+import app.gyrolet.mpvrx.utils.logging.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -87,23 +86,15 @@ object FolderViewScanner {
     val videos: MutableList<VideoInfo> = mutableListOf(),
   )
 
-  /**
-   * Per-folder totals accumulated while a MediaStore table is being read, so publishing a row costs
-   * the same whether the folder holds ten tracks or ten thousand.
-   */
-  private class RunningFolderTotals(
-    var count: Int = 0,
-    var size: Long = 0L,
-    var duration: Long = 0L,
-    var modified: Long = 0L,
-  )
-
   private data class DirectoryWork(
     val file: File,
     val rootPath: String,
     val isNoMediaRoot: Boolean,
     val lastScanned: Long,
-  )
+  ) {
+    val key = scanEntryKey(file.absolutePath)
+    val depth = key.removePrefix(scanEntryKey(rootPath)).count { it == '/' }
+  }
 
   private data class IndexedDirectorySnapshot(
     val entity: DirectoryScanEntity,
@@ -111,19 +102,20 @@ object FolderViewScanner {
     val contentChanged: Boolean,
   )
 
+  private data class IndexedMediaFile(
+    val file: File,
+    val isAudio: Boolean,
+    val stat: FileEntryStat,
+  )
+
   /**
    * Get all video folders for folder list view
    * Only shows folders with immediate video children (not recursive)
-   *
-   * @param onSnapshot invoked with the folders discovered so far. The MediaStore pass reads the
-   *   whole media table before the filesystem walk starts, so without this a caller would wait for
-   *   the slower of the two before showing anything.
    */
   suspend fun getAllVideoFolders(
     context: Context,
     options: MediaScanOptions = MediaScanOptions(),
     forceFileSystemCheck: Boolean = false,
-    onSnapshot: (suspend (List<VideoFolder>) -> Unit)? = null,
   ): List<VideoFolder> =
     withContext(Dispatchers.IO) {
       val now = System.currentTimeMillis()
@@ -131,12 +123,11 @@ object FolderViewScanner {
 
       // Return cached data if still valid
       folderCache?.let { cached ->
-        if (!forceFileSystemCheck && cached.revision == revision &&
-          now - cached.createdAt < CACHE_TTL_MS && cached.optionsKey == options.cacheKey
+        if (!forceFileSystemCheck &&
+          cached.revision == revision &&
+          now - cached.createdAt < CACHE_TTL_MS &&
+          cached.optionsKey == options.cacheKey
         ) {
-          // A cached answer is the whole answer, so it is published in full rather than left for a
-          // scan that will never run.
-          onSnapshot?.invoke(cached.folders)
           return@withContext cached.folders
         }
       }
@@ -144,79 +135,55 @@ object FolderViewScanner {
       // Build fresh data
       val allFolders = mutableMapOf<String, FolderData>()
       val noMediaPathFilter = NoMediaPathFilter(options)
-      val publisher = ProgressiveResultsPublisher(onSnapshot, snapshot = {
-        allFolders.values.map { data ->
-          VideoFolder(
-            bucketId = data.path,
-            name = data.name,
-            path = data.path,
-            videoCount = data.videoCount,
-            totalSize = data.totalSize,
-            totalDuration = data.totalDuration,
-            lastModified = data.lastModified,
-          )
-        }
-      })
-
-      // Per-stage timings: with a large library the MediaStore pass and the filesystem walk
-      // dominate, and they scale very differently. Logged so a slow launch can be attributed
-      // without guesswork.
-      val mediaStoreStartedAt = System.currentTimeMillis()
-
-      // A stage that fails is remembered rather than swallowed. The result is still returned, but
-      // it is not cached, and a caller watching progress is told instead of being handed a list
-      // that is quietly missing a whole storage volume.
-      var scanError: Exception? = null
-
       val unindexedVideos = UnindexedVideoDiscovery.videos(options)
-      val indexedVideoPaths = if (unindexedVideos.isEmpty()) null else hashSetOf<String>()
+      // Media this pass already decided on. MediaStore rows are recorded before any filter, so
+      // neither the unindexed merge nor a forced walk adds back a file MediaStore holds.
+      val countedKeys = if (unindexedVideos.isEmpty() && !forceFileSystemCheck) null else hashSetOf<String>()
+      val keyResolver = MediaPathKeyResolver()
 
       // Step 1: Scan MediaStore (fast, covers most cases)
-      scanMediaStoreImmediateChildren(context, allFolders, noMediaPathFilter, options, indexedVideoPaths, publisher)
+      scanMediaStoreImmediateChildren(context, allFolders, noMediaPathFilter, options, countedKeys, keyResolver)
       if (options.includeAudio) {
-        scanAudioMediaStoreImmediateChildren(context, allFolders, noMediaPathFilter, options, publisher)
+        scanAudioMediaStoreImmediateChildren(context, allFolders, noMediaPathFilter, options, countedKeys, keyResolver)
       }
       // Merge only files absent from this exact MediaStore read. A scanner callback can arrive
       // between discovery and this query; adding an already indexed file would double its count.
-      val missingKeyResolver = MediaPathKeyResolver()
       for (video in unindexedVideos) {
         if (!options.includesVideo(video)) continue
-        val videoKey = missingKeyResolver.key(video.path) ?: continue
-        if (indexedVideoPaths?.contains(videoKey) == true) continue
+        val videoKey = keyResolver.key(video.path) ?: continue
+        if (countedKeys?.add(videoKey) == false) continue
         val key = storagePathKey(video.bucketId) ?: continue
         val existing = allFolders[key]
-        allFolders[key] = FolderData(
-          path = existing?.path ?: video.bucketId,
-          name = existing?.name ?: video.bucketDisplayName,
-          videoCount = (existing?.videoCount ?: 0) + 1,
-          totalSize = (existing?.totalSize ?: 0L) + video.size,
-          totalDuration = existing?.totalDuration ?: 0L,
-          lastModified = maxOf(existing?.lastModified ?: 0L, video.dateModified),
-          hasSubfolders = existing?.hasSubfolders ?: false,
-        )
+        allFolders[key] =
+          FolderData(
+            path = existing?.path ?: video.bucketId,
+            name = existing?.name ?: video.bucketDisplayName,
+            videoCount = (existing?.videoCount ?: 0) + 1,
+            totalSize = (existing?.totalSize ?: 0L) + video.size,
+            totalDuration = existing?.totalDuration ?: 0L,
+            lastModified = maxOf(existing?.lastModified ?: 0L, video.dateModified),
+            hasSubfolders = existing?.hasSubfolders ?: false,
+          )
       }
-      val mediaStoreElapsed = System.currentTimeMillis() - mediaStoreStartedAt
-      val fileSystemStartedAt = System.currentTimeMillis()
       // MediaStore already covers indexed primary/removable media. Recursively walking every
       // filesystem root on each normal refresh defeats the cache and can block for minutes.
       // Keep the filesystem fallback for an empty/unindexed library and explicit forced checks;
       // hidden .nomedia folders are discovered through their separate incremental index.
       if (forceFileSystemCheck || allFolders.isEmpty()) {
-        scanFileSystemRoots(context, allFolders, options, noMediaPathFilter, forceFileSystemCheck, publisher)
+        scanFileSystemRoots(
+          context,
+          allFolders,
+          options,
+          noMediaPathFilter,
+          forceFileSystemCheck,
+          countedKeys,
+          keyResolver,
+        )
       } else {
         // Keep unindexed USB/SD videos discoverable without rescanning the entire
         // primary storage whenever the normal MediaStore-backed library is refreshed.
-        scanUnindexedExternalVolumes(context, allFolders, options, noMediaPathFilter, publisher)
+        scanUnindexedExternalVolumes(context, allFolders, options, noMediaPathFilter)
       }
-      val fileSystemElapsed = System.currentTimeMillis() - fileSystemStartedAt
-
-      Log.d(
-        TAG,
-        "Folder scan: MediaStore ${mediaStoreElapsed}ms, filesystem ${fileSystemElapsed}ms, " +
-          "nomedia=${options.includeNoMediaFolders}",
-      )
-
-      currentCoroutineContext().ensureActive()
 
       // Convert to VideoFolder list
       val result =
@@ -233,12 +200,9 @@ object FolderViewScanner {
             )
           }.sortedBy { it.name.lowercase(Locale.getDefault()) }
 
-      // Update cache. A partial scan is not cached: doing so would make an empty or partial library
-      // the answer every later launch reads back.
-      if (scanError == null) folderCache = FolderCache(result, now, options.cacheKey, revision)
+      // Update cache
+      folderCache = FolderCache(result, now, options.cacheKey, revision)
 
-      onSnapshot?.invoke(result)
-      if (onSnapshot != null) scanError?.let { throw it }
       result
     }
 
@@ -249,7 +213,7 @@ object FolderViewScanner {
     withContext(Dispatchers.IO) {
       if (!options.scanHiddenFolders) return@withContext emptyList()
       dao
-        .getEntries(options.cacheKey)
+        .getMediaFolders(options.cacheKey)
         .mapNotNull(::toVideoFolder)
         .sortedBy { it.name.lowercase(Locale.getDefault()) }
     }
@@ -274,9 +238,16 @@ object FolderViewScanner {
           .associateByTo(mutableMapOf()) { scanEntryKey(it.path) }
       val knownRoots = dao.getNoMediaRoots(scanKey).map(::File)
       val roots = linkedMapOf<String, File>()
+      val checkedRoots = hashMapOf<String, Boolean>()
+
+      fun isReadableHiddenRoot(root: File): Boolean =
+        checkedRoots.getOrPut(scanEntryKey(root.absolutePath)) {
+          root.isDirectory && root.canRead() && isHiddenMediaRoot(root, options)
+        }
+
       knownRoots.forEach { root ->
         val rootPath = normalizeStoragePath(root.absolutePath) ?: root.absolutePath
-        if (root.exists() && root.canRead() && isHiddenMediaRoot(root, options)) {
+        if (isReadableHiddenRoot(root)) {
           roots[scanEntryKey(rootPath)] = root
         } else {
           dao.deleteRoot(scanKey, rootPath)
@@ -289,22 +260,24 @@ object FolderViewScanner {
         options = options,
         dao = dao,
         forceDiscovery = forceDiscovery,
+        isReadableHiddenRoot = ::isReadableHiddenRoot,
       ).forEach { root ->
         roots[scanEntryKey(root.absolutePath)] = root
       }
 
       val staleBefore = System.currentTimeMillis() - HIDDEN_DIRECTORY_RESCAN_INTERVAL_MS
-      for (root in roots.values) {
+      val cachedByRoot = cached.values.groupBy { scanEntryKey(it.rootPath) }
+      for ((rootKey, root) in roots) {
+        currentCoroutineContext().ensureActive()
         val rootPath = normalizeStoragePath(root.absolutePath) ?: continue
-        val rootKey = scanEntryKey(rootPath)
         val queue = newDirectoryQueue()
         val queued = hashSetOf<String>()
         val indexUpdates = linkedMapOf<String, DirectoryScanEntity>()
-        val childrenByParent = indexChildrenByParent(cached.values, rootPath)
+        val cachedEntries = cachedByRoot[rootKey].orEmpty()
+        val childrenByParent = indexChildrenByParent(cachedEntries)
 
         fun enqueue(work: DirectoryWork) {
-          val key = scanEntryKey(work.file.absolutePath)
-          if (queued.add(key)) queue += work
+          if (queued.add(work.key)) queue += work
         }
 
         fun enqueueNewDirectory(
@@ -323,20 +296,20 @@ object FolderViewScanner {
           enqueue(DirectoryWork(directory, rootPath, isNoMediaRoot, entry.lastScanned))
         }
 
-        cached.values
-          .asSequence()
-          .filter { entry -> scanEntryKey(entry.rootPath) == rootKey }
-          .filter { entry -> forceDiscovery || entry.lastScanned <= staleBefore }
-          .forEach { entry ->
+        cachedEntries.forEach { entry ->
+          currentCoroutineContext().ensureActive()
+          val directory = File(entry.path)
+          if (forceDiscovery || entry.needsDirectoryCheck(directory, staleBefore)) {
             enqueue(
               DirectoryWork(
-                file = File(entry.path),
+                file = directory,
                 rootPath = rootPath,
                 isNoMediaRoot = scanEntryKey(entry.path) == rootKey,
                 lastScanned = entry.lastScanned,
               ),
             )
           }
+        }
 
         val existingRoot = cached[rootKey]
         if (existingRoot == null) {
@@ -359,15 +332,16 @@ object FolderViewScanner {
         var processed = 0
         try {
           while (queue.isNotEmpty() && processed < MAX_INDEXED_DIRECTORIES_PER_ROOT) {
+            currentCoroutineContext().ensureActive()
             val work = queue.remove()
             val workRootKey = scanEntryKey(work.rootPath)
             if (workRootKey in invalidRootKeys) continue
             val directory = work.file
             val path = normalizeStoragePath(directory.absolutePath) ?: continue
-            val pathKey = scanEntryKey(path)
+            val pathKey = work.key
             processed++
 
-            if (!directory.exists() || !directory.canRead() || !directory.isDirectory) {
+            if (!directory.isDirectory || !directory.canRead()) {
               deleteIndexedSubtree(dao, scanKey, path, cached, indexUpdates)
               continue
             }
@@ -393,7 +367,10 @@ object FolderViewScanner {
             cached[pathKey] = snapshot.entity
             indexUpdates[pathKey] = snapshot.entity
 
-            val currentChildKeys = snapshot.subdirectories.mapTo(hashSetOf()) { child -> scanEntryKey(child.absolutePath) }
+            val currentChildKeys =
+              snapshot.subdirectories.mapTo(
+                hashSetOf(),
+              ) { child -> scanEntryKey(child.absolutePath) }
             childrenByParent[pathKey]
               .orEmpty()
               .filterNot(currentChildKeys::contains)
@@ -435,7 +412,7 @@ object FolderViewScanner {
       }
     }
 
-  private fun inspectIndexedDirectory(
+  private suspend fun inspectIndexedDirectory(
     directory: File,
     files: List<File>,
     rootPath: String,
@@ -445,8 +422,44 @@ object FolderViewScanner {
     isNoMediaRoot: Boolean,
   ): IndexedDirectorySnapshot {
     val path = normalizeStoragePath(directory.absolutePath) ?: directory.absolutePath
-    val fingerprint = directoryFingerprint(directory, files)
-    val subdirectories = files.filter { it.isDirectory && shouldVisitDuringNoMediaScan(it, options) }
+    val subdirectories = mutableListOf<File>()
+    val media = mutableListOf<IndexedMediaFile>()
+    var xor = 0L
+    var sum = 0L
+    for (file in files) {
+      currentCoroutineContext().ensureActive()
+      val isAudio = options.includeAudio && FileTypeUtils.isAudioFile(file)
+      val supported = isAudio || FileTypeUtils.isVideoFile(file)
+      val stat = if (supported) readFileEntryStat(file) else null
+      if ((stat?.isDirectory ?: (!supported && file.isDirectory)) && shouldVisitDuringNoMediaScan(file, options)) {
+        subdirectories += file
+      }
+
+      var entryHash = 31 * 17L + file.name.hashCode()
+      if (stat?.isFile == true) {
+        entryHash = 31 * entryHash + stat.size
+        entryHash = 31 * entryHash + stat.lastModifiedMs
+        if (options.includesPath(path, isAudio) &&
+          (options.includeDotFolders || !file.name.startsWith('.')) &&
+          options.includesSize(stat.size)
+        ) {
+          media += IndexedMediaFile(file, isAudio, stat)
+        }
+      }
+      val mixed = mixFingerprint(entryHash)
+      xor = xor xor mixed
+      sum += mixed
+    }
+    val fingerprint =
+      buildString {
+        append(directoryTimestamp(directory))
+        append(':')
+        append(files.size.toString(16))
+        append(':')
+        append(java.lang.Long.toUnsignedString(xor, 16))
+        append(':')
+        append(java.lang.Long.toUnsignedString(sum, 16))
+      }
     val unchangedEntity = previous?.takeIf { it.fingerprint == fingerprint }
     val contentChanged = unchangedEntity == null
 
@@ -455,6 +468,7 @@ object FolderViewScanner {
         unchangedEntity.copy(
           rootPath = rootPath,
           isNoMediaRoot = isNoMediaRoot,
+          hasSubfolders = subdirectories.isNotEmpty(),
           lastScanned = System.currentTimeMillis(),
         )
       } else {
@@ -462,23 +476,16 @@ object FolderViewScanner {
         var size = 0L
         var duration = 0L
         var modified = 0L
-        val included = options.includesPath(path)
         // Durations are read only when a minimum length has to be checked. Otherwise they are
         // filled in afterwards, in the background, the same way Play Store folders get them.
-        for (file in files) {
-          if (file.name.startsWith(".") && !options.includeDotFolders) continue
-          // The type comes from the name, so only media that is counted costs a stat.
-          val isAudio = options.includeAudio && FileTypeUtils.isAudioFile(file)
-          if (!isAudio && !FileTypeUtils.isVideoFile(file)) continue
-          if (!included || !file.isFile) continue
-          val fileSize = file.length()
-          if (!options.includesSize(fileSize)) continue
+        for ((file, isAudio, stat) in media) {
+          currentCoroutineContext().ensureActive()
           val mediaDuration = if (options.filtersDuration(isAudio)) FileTypeUtils.getDurationMs(file) else 0L
-          if (!options.includesMedia(fileSize, mediaDuration, isAudio)) continue
+          if (!options.includesMedia(stat.size, mediaDuration, isAudio)) continue
           count++
-          size += fileSize
+          size += stat.size
           duration += mediaDuration
-          modified = maxOf(modified, file.lastModified() / 1000)
+          modified = maxOf(modified, stat.lastModifiedMs / 1000)
         }
         DirectoryScanEntity(
           scanKey = scanKey,
@@ -503,6 +510,7 @@ object FolderViewScanner {
     options: MediaScanOptions,
     dao: DirectoryScanDao,
     forceDiscovery: Boolean,
+    isReadableHiddenRoot: (File) -> Boolean,
   ): List<File> {
     val discoveryScanKey = options.rootDiscoveryCacheKey
     if (forceDiscovery) dao.deleteScan(discoveryScanKey)
@@ -528,12 +536,11 @@ object FolderViewScanner {
       .asSequence()
       .filter(DirectoryScanEntity::isNoMediaRoot)
       .map { entry -> File(entry.path) }
-      .filter { root -> root.exists() && root.canRead() && isHiddenMediaRoot(root, options) }
+      .filter(isReadableHiddenRoot)
       .forEach { root -> found[scanEntryKey(root.absolutePath)] = root }
 
     fun enqueue(work: DirectoryWork) {
-      val key = scanEntryKey(work.file.absolutePath)
-      if (queued.add(key)) queue += work
+      if (queued.add(work.key)) queue += work
     }
 
     fun enqueueNewDirectory(
@@ -552,12 +559,13 @@ object FolderViewScanner {
       enqueue(DirectoryWork(directory, rootPath, isNoMediaRoot = false, entry.lastScanned))
     }
 
-    cached.values
-      .asSequence()
-      .filter { entry -> entry.lastScanned <= staleBefore }
-      .forEach { entry ->
-        enqueue(DirectoryWork(File(entry.path), entry.rootPath, isNoMediaRoot = false, entry.lastScanned))
+    cached.values.forEach { entry ->
+      currentCoroutineContext().ensureActive()
+      val directory = File(entry.path)
+      if (entry.needsDirectoryCheck(directory, staleBefore)) {
+        enqueue(DirectoryWork(directory, entry.rootPath, isNoMediaRoot = false, entry.lastScanned))
       }
+    }
     searchRoots.forEach { root ->
       val rootPath = normalizeStoragePath(root.absolutePath) ?: return@forEach
       if (scanEntryKey(rootPath) !in cached) enqueueNewDirectory(root, rootPath)
@@ -566,13 +574,14 @@ object FolderViewScanner {
     var processed = 0
     try {
       while (queue.isNotEmpty() && processed < MAX_DISCOVERY_DIRECTORIES) {
+        currentCoroutineContext().ensureActive()
         val work = queue.remove()
         val directory = work.file
         val path = normalizeStoragePath(directory.absolutePath) ?: continue
-        val pathKey = scanEntryKey(path)
+        val pathKey = work.key
         processed++
 
-        if (!directory.exists() || !directory.canRead() || !directory.isDirectory) {
+        if (!directory.isDirectory || !directory.canRead()) {
           deleteIndexedSubtree(dao, discoveryScanKey, path, cached, indexUpdates)
           continue
         }
@@ -583,13 +592,13 @@ object FolderViewScanner {
           scanKey = discoveryScanKey,
           path = path,
           rootPath = work.rootPath,
-          fingerprint = directoryFingerprint(directory, files),
+          fingerprint = directoryTimestamp(directory),
           isNoMediaRoot = isHiddenRoot,
           videoCount = 0,
           totalSize = 0L,
           totalDuration = 0L,
           lastModified = 0L,
-          hasSubfolders = files.any { file -> file.isDirectory },
+          hasSubfolders = false,
           lastScanned = System.currentTimeMillis(),
         ).also { entry ->
           cached[pathKey] = entry
@@ -623,6 +632,15 @@ object FolderViewScanner {
     return found.values.toList()
   }
 
+  /** Adds, deletes and renames can change the directory without moving MediaStore's generation. */
+  private fun DirectoryScanEntity.needsDirectoryCheck(
+    directory: File,
+    staleBefore: Long,
+  ): Boolean = lastScanned <= staleBefore || fingerprint.substringBefore(':') != directoryTimestamp(directory)
+
+  private fun directoryTimestamp(directory: File): String =
+    java.lang.Long.toUnsignedString(directory.lastModified(), 16)
+
   private fun pendingDirectoryEntry(
     scanKey: String,
     path: String,
@@ -646,32 +664,17 @@ object FolderViewScanner {
   private fun newDirectoryQueue(): PriorityQueue<DirectoryWork> =
     PriorityQueue(
       compareBy<DirectoryWork> { work -> work.lastScanned }
-        .thenBy { work -> relativeScanDepth(work.file, work.rootPath) }
-        .thenBy { work -> scanEntryKey(work.file.absolutePath) },
+        .thenBy { work -> work.depth }
+        .thenBy { work -> work.key },
     )
 
-  private fun indexChildrenByParent(
-    entries: Collection<DirectoryScanEntity>,
-    rootPath: String,
-  ): MutableMap<String, MutableSet<String>> {
-    val rootKey = scanEntryKey(rootPath)
+  private fun indexChildrenByParent(entries: List<DirectoryScanEntity>): MutableMap<String, MutableSet<String>> {
     val result = mutableMapOf<String, MutableSet<String>>()
     entries.forEach { entry ->
-      if (scanEntryKey(entry.rootPath) != rootKey) return@forEach
       val parent = parentStoragePath(entry.path) ?: return@forEach
       result.getOrPut(scanEntryKey(parent), ::hashSetOf) += scanEntryKey(entry.path)
     }
     return result
-  }
-
-  private fun relativeScanDepth(
-    file: File,
-    rootPath: String,
-  ): Int {
-    val path = scanEntryKey(file.absolutePath)
-    val root = scanEntryKey(rootPath)
-    if (path == root) return 0
-    return path.removePrefix(root).count { it == '/' }
   }
 
   private suspend fun deleteIndexedSubtree(
@@ -708,9 +711,13 @@ object FolderViewScanner {
   private fun scanEntryKey(path: String): String =
     storagePathKey(path) ?: path.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
 
-  private fun shouldVisitDuringNoMediaScan(directory: File, options: MediaScanOptions): Boolean {
+  private fun shouldVisitDuringNoMediaScan(
+    directory: File,
+    options: MediaScanOptions,
+  ): Boolean {
     val name = directory.name.lowercase(Locale.ROOT)
-    return name !in NO_MEDIA_SCAN_SKIP_FOLDERS && directory.canRead() &&
+    return name !in NO_MEDIA_SCAN_SKIP_FOLDERS &&
+      directory.canRead() &&
       !options.pathFilter.shouldExcludeDirectory(directory)
   }
 
@@ -722,43 +729,14 @@ object FolderViewScanner {
     // A disabled marker wins even when the same directory is dot-prefixed.
     if (options.pathFilter.shouldExcludeDirectory(directory)) return false
     return (options.includeDotFolders && directory.name.startsWith(".")) ||
-      (options.activeHiddenMarkerNames.isNotEmpty() &&
-        if (files == null) {
-          options.activeHiddenMarkerNames.any { File(directory, it).isFile }
-        } else {
-          files.any { file -> file.isFile && file.name in options.activeHiddenMarkerNames }
-        })
-  }
-
-  // Names and the directory's own mtime change when a child is added, removed or renamed. Media files
-  // also contribute size and mtime, so an in-place edit to a video or track is still noticed. Other
-  // entries are not statted, which keeps large folders of photos and documents cheap to check.
-  private fun directoryFingerprint(
-    directory: File,
-    files: List<File>,
-  ): String {
-    var xor = 0L
-    var sum = 0L
-    files.forEach { file ->
-      var entryHash = 17L
-      entryHash = 31 * entryHash + file.name.hashCode()
-      if (FileTypeUtils.isVideoFile(file) || FileTypeUtils.isAudioFile(file)) {
-        entryHash = 31 * entryHash + file.length()
-        entryHash = 31 * entryHash + file.lastModified()
-      }
-      val mixed = mixFingerprint(entryHash)
-      xor = xor xor mixed
-      sum += mixed
-    }
-    return buildString {
-      append(java.lang.Long.toUnsignedString(directory.lastModified(), 16))
-      append(':')
-      append(files.size.toString(16))
-      append(':')
-      append(java.lang.Long.toUnsignedString(xor, 16))
-      append(':')
-      append(java.lang.Long.toUnsignedString(sum, 16))
-    }
+      (
+        options.activeHiddenMarkerNames.isNotEmpty() &&
+          if (files == null) {
+            options.activeHiddenMarkerNames.any { File(directory, it).isFile }
+          } else {
+            files.any { file -> file.name in options.activeHiddenMarkerNames && file.isFile }
+          }
+      )
   }
 
   private fun mixFingerprint(value: Long): Long {
@@ -807,13 +785,13 @@ object FolderViewScanner {
   /**
    * Scan MediaStore for all videos and build folder map (immediate children only)
    */
-  private suspend fun scanMediaStoreImmediateChildren(
+  private fun scanMediaStoreImmediateChildren(
     context: Context,
     folders: MutableMap<String, FolderData>,
     noMediaPathFilter: NoMediaPathFilter,
     options: MediaScanOptions,
-    indexedVideoPaths: MutableSet<String>?,
-    publisher: ProgressiveResultsPublisher<VideoFolder>,
+    countedKeys: MutableSet<String>?,
+    keyResolver: MediaPathKeyResolver,
   ) {
     val projection =
       arrayOf(
@@ -841,19 +819,17 @@ object FolderViewScanner {
           val videosByFolder = mutableMapOf<String, FolderAggregate>()
           val folderResolver = MediaFolderResolver(noMediaPathFilter)
           val existenceCache = FolderListingExistenceCache()
-          val keyResolver = MediaPathKeyResolver()
 
           while (cursor.moveToNext()) {
-            currentCoroutineContext().ensureActive()
             val videoPath = cursor.getString(dataColumn)?.takeIf { it.isNotBlank() } ?: continue
             val file = File(videoPath)
 
             if (!FileTypeUtils.isVideoFile(file)) continue
+            if (countedKeys != null) keyResolver.key(videoPath)?.let(countedKeys::add)
             val folder = folderResolver.resolve(file.parent) ?: continue
             if (folder.excluded || !options.includesPath(folder.path)) continue
             if (!app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY && !existenceCache.exists(file)) continue
             if (!options.includesMedia(cursor.getLong(sizeColumn), cursor.getLong(durationColumn))) continue
-            if (indexedVideoPaths != null) keyResolver.key(videoPath)?.let(indexedVideoPaths::add)
 
             val folderPath = folder.path
             val folderKey = folder.key
@@ -871,22 +847,6 @@ object FolderViewScanner {
             aggregate.videos.add(
               VideoInfo(size, duration, dateModified),
             )
-
-            // Running totals, published as they go. This is what makes the folder list fill in
-            // while the media table is still being read: the aggregation below would otherwise
-            // leave a folder with nothing to show until the last row was in.
-            val previous = folders[folderKey]
-            folders[folderKey] =
-              FolderData(
-                path = aggregate.path,
-                name = leafStorageName(aggregate.path),
-                videoCount = (previous?.videoCount ?: 0) + 1,
-                totalSize = (previous?.totalSize ?: 0L) + size,
-                totalDuration = (previous?.totalDuration ?: 0L) + duration,
-                lastModified = maxOf(previous?.lastModified ?: 0L, dateModified),
-                hasSubfolders = previous?.hasSubfolders == true,
-              )
-            publisher.publishIfNeeded()
           }
 
           // Build parent -> direct children index for O(1) subfolder lookups
@@ -930,20 +890,18 @@ object FolderViewScanner {
               )
           }
         }
-    } catch (cancelled: CancellationException) {
-      throw cancelled
     } catch (e: Exception) {
       Log.e(TAG, "MediaStore scan error", e)
-      throw e
     }
   }
 
-  private suspend fun scanAudioMediaStoreImmediateChildren(
+  private fun scanAudioMediaStoreImmediateChildren(
     context: Context,
     folders: MutableMap<String, FolderData>,
     noMediaPathFilter: NoMediaPathFilter,
     options: MediaScanOptions,
-    publisher: ProgressiveResultsPublisher<VideoFolder>,
+    countedKeys: MutableSet<String>?,
+    keyResolver: MediaPathKeyResolver,
   ) {
     val projection =
       arrayOf(
@@ -953,11 +911,6 @@ object FolderViewScanner {
         MediaStore.Audio.Media.DATE_MODIFIED,
       )
     val audioByFolder = mutableMapOf<String, FolderAggregate>()
-    val runningTotals = mutableMapOf<String, RunningFolderTotals>()
-    // Audio is added on top of the video pass above rather than replacing it, so the running
-    // totals published per row below would otherwise be added to twice. This is the state to add
-    // to, captured before a single audio row is counted.
-    val beforeAudio = folders.toMap()
     try {
       context.contentResolver
         .query(
@@ -974,41 +927,17 @@ object FolderViewScanner {
           val folderResolver = MediaFolderResolver(noMediaPathFilter)
           val existenceCache = FolderListingExistenceCache()
           while (cursor.moveToNext()) {
-            currentCoroutineContext().ensureActive()
             val path = cursor.getString(dataColumn)?.takeIf { it.isNotBlank() } ?: continue
             val file = File(path)
             if (!FileTypeUtils.isAudioFile(file)) continue
+            if (countedKeys != null) keyResolver.key(path)?.let(countedKeys::add)
             val folder = folderResolver.resolve(file.parent) ?: continue
-            if (folder.excluded || !options.includesPath(folder.path)) continue
+            if (folder.excluded || !options.includesPath(folder.path, isAudio = true)) continue
             if (!app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY && !existenceCache.exists(file)) continue
             val duration = cursor.getLong(durationColumn)
-            val size = cursor.getLong(sizeColumn)
-            val dateModified = cursor.getLong(dateColumn)
-            if (!options.includesMedia(size, duration, isAudio = true)) continue
+            if (!options.includesMedia(cursor.getLong(sizeColumn), duration, isAudio = true)) continue
             val aggregate = audioByFolder.getOrPut(folder.key) { FolderAggregate(folder.path) }
-            aggregate.videos += VideoInfo(size, duration, dateModified)
-
-            // Published per row for the same reason as the video pass. The base is [beforeAudio]
-            // and the totals are running rather than summed from [FolderAggregate.videos], which
-            // would make every row cost a walk of the folder's whole audio list.
-            val previous = folders[folder.key]
-            val base = beforeAudio[folder.key]
-            val totals = runningTotals.getOrPut(folder.key) { RunningFolderTotals() }
-            totals.count++
-            totals.size += size
-            totals.duration += duration
-            totals.modified = maxOf(totals.modified, dateModified)
-            folders[folder.key] =
-              FolderData(
-                path = previous?.path ?: aggregate.path,
-                name = previous?.name ?: leafStorageName(aggregate.path),
-                videoCount = (base?.videoCount ?: 0) + totals.count,
-                totalSize = (base?.totalSize ?: 0L) + totals.size,
-                totalDuration = (base?.totalDuration ?: 0L) + totals.duration,
-                lastModified = maxOf(base?.lastModified ?: 0L, totals.modified),
-                hasSubfolders = previous?.hasSubfolders == true,
-              )
-            publisher.publishIfNeeded()
+            aggregate.videos += VideoInfo(cursor.getLong(sizeColumn), duration, cursor.getLong(dateColumn))
           }
         }
 
@@ -1017,7 +946,7 @@ object FolderViewScanner {
         audioByFolder.values.mapNotNullTo(HashSet()) { storagePathKey(it.path.substringBeforeLast('/')) }
 
       for ((folderKey, aggregate) in audioByFolder) {
-        val existing = beforeAudio[folderKey]
+        val existing = folders[folderKey]
         val audioSize = aggregate.videos.sumOf { it.size }
         val audioDuration = aggregate.videos.sumOf { it.duration }
         val audioModified = aggregate.videos.maxOfOrNull { it.dateModified } ?: 0L
@@ -1043,11 +972,8 @@ object FolderViewScanner {
             )
           }
       }
-    } catch (cancelled: CancellationException) {
-      throw cancelled
     } catch (e: Exception) {
       Log.e(TAG, "MediaStore audio folder scan error", e)
-      throw e
     }
   }
 
@@ -1060,7 +986,8 @@ object FolderViewScanner {
     options: MediaScanOptions,
     noMediaPathFilter: NoMediaPathFilter,
     forceFileSystemCheck: Boolean,
-    publisher: ProgressiveResultsPublisher<VideoFolder>,
+    countedKeys: MutableSet<String>?,
+    keyResolver: MediaPathKeyResolver,
   ) {
     if (app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY) return
     try {
@@ -1097,7 +1024,8 @@ object FolderViewScanner {
           options = options,
           noMediaPathFilter = noMediaPathFilter,
           visitedDirectories = visitedDirectories,
-          publisher = publisher,
+          countedKeys = countedKeys,
+          keyResolver = keyResolver,
         )
       }
     } catch (cancellation: CancellationException) {
@@ -1116,7 +1044,6 @@ object FolderViewScanner {
     folders: MutableMap<String, FolderData>,
     options: MediaScanOptions,
     noMediaPathFilter: NoMediaPathFilter,
-    publisher: ProgressiveResultsPublisher<VideoFolder>,
   ) {
     if (app.gyrolet.mpvrx.BuildConfig.SCOPED_STORAGE_ONLY) return
     val visitedDirectories = mutableSetOf<String>()
@@ -1136,13 +1063,13 @@ object FolderViewScanner {
         options = options,
         noMediaPathFilter = noMediaPathFilter,
         visitedDirectories = visitedDirectories,
-        publisher = publisher,
       )
     }
   }
 
   /**
-   * Recursively scan directory for videos
+   * Recursively scan directory for videos. With [countedKeys], files already counted are skipped and
+   * the rest are added to folders MediaStore lists too; without, those folders keep MediaStore's counts.
    */
   private suspend fun scanDirectoryRecursive(
     directory: File,
@@ -1152,7 +1079,8 @@ object FolderViewScanner {
     options: MediaScanOptions,
     noMediaPathFilter: NoMediaPathFilter,
     visitedDirectories: MutableSet<String>,
-    publisher: ProgressiveResultsPublisher<VideoFolder>,
+    countedKeys: MutableSet<String>? = null,
+    keyResolver: MediaPathKeyResolver? = null,
   ) {
     currentCoroutineContext().ensureActive()
     if (currentDepth >= maxDepth) return
@@ -1167,16 +1095,7 @@ object FolderViewScanner {
       val mediaStats = HashMap<File, FileEntryStat>()
       val audioDurations = mutableMapOf<File, Long>()
       val subdirectories = mutableListOf<File>()
-
-      // A folder MediaStore never reported is published as its files are counted, rather than
-      // after the whole walk. On a deep tree the walk is the slowest phase by far, and this is the
-      // only way its findings are visible before it ends.
-      val discoveredPath = normalizeStoragePath(directory.absolutePath)
-      val discoveredKey = discoveredPath?.let { storagePathKey(it) }
-      val discoveredHere = discoveredKey != null && discoveredKey !in folders
-      var discoveredSize = 0L
-      var discoveredDuration = 0L
-      var discoveredModified = 0L
+      var hasMedia = false
 
       for (file in files) {
         currentCoroutineContext().ensureActive()
@@ -1193,8 +1112,10 @@ object FolderViewScanner {
                 continue
               }
               if (FileTypeUtils.isSupportedMediaFile(file, options)) {
-                if (!options.includesPath(directory.absolutePath) || !options.includesSize(stat.size)) continue
                 val isAudio = FileTypeUtils.isAudioFile(file)
+                if (!options.includesPath(directory.absolutePath, isAudio) || !options.includesSize(stat.size)) continue
+                hasMedia = true
+                if (countedKeys != null && keyResolver?.key(file.absolutePath)?.let(countedKeys::add) == false) continue
                 val readsDuration = options.filtersDuration(isAudio)
                 val duration = if (readsDuration) FileTypeUtils.getDurationMs(file) else 0L
                 if (!options.includesMedia(stat.size, duration, isAudio)) continue
@@ -1202,22 +1123,6 @@ object FolderViewScanner {
                 if (isAudio && readsDuration) audioDurations[file] = duration
                 mediaFiles.add(file)
                 mediaStats[file] = stat
-                if (discoveredHere && discoveredKey != null && discoveredPath != null) {
-                  discoveredSize += stat.size
-                  discoveredDuration += audioDurations[file] ?: 0L
-                  discoveredModified = maxOf(discoveredModified, stat.lastModifiedMs / 1000)
-                  folders[discoveredKey] =
-                    FolderData(
-                      path = discoveredPath,
-                      name = leafStorageName(discoveredPath),
-                      videoCount = mediaFiles.size,
-                      totalSize = discoveredSize,
-                      totalDuration = discoveredDuration,
-                      lastModified = discoveredModified,
-                      hasSubfolders = subdirectories.isNotEmpty(),
-                    )
-                  publisher.publishIfNeeded()
-                }
               }
             }
           }
@@ -1225,51 +1130,54 @@ object FolderViewScanner {
           continue
         }
       }
-      publisher.publishIfNeeded()
 
-      // Add folder if it has videos
-      if (mediaFiles.isNotEmpty()) {
+      if (hasMedia) {
         val folderPath = normalizeStoragePath(directory.absolutePath) ?: return
         val folderKey = storagePathKey(folderPath) ?: return
+        val existing = folders[folderKey]
+        // Without counted keys, a listed folder's files are the ones MediaStore already counted.
+        val added = if (existing == null || countedKeys != null) mediaFiles else emptyList()
 
-        // Skip if already from MediaStore
-        if (!folders.containsKey(folderKey)) {
-          var totalSize = 0L
-          var lastModified = 0L
-
-          var totalDuration = 0L
-          for (media in mediaFiles) {
-            val stat = mediaStats.getValue(media)
-            totalSize += stat.size
-            if (FileTypeUtils.isAudioFile(media)) {
-              totalDuration += audioDurations[media] ?: FileTypeUtils.getDurationMs(media)
-            }
-            val modified = stat.lastModifiedMs
-            if (modified > lastModified) {
-              lastModified = modified
-            }
+        var totalSize = 0L
+        var lastModified = 0L
+        var totalDuration = 0L
+        for (media in added) {
+          val stat = mediaStats.getValue(media)
+          totalSize += stat.size
+          if (FileTypeUtils.isAudioFile(media)) {
+            totalDuration += audioDurations[media] ?: FileTypeUtils.getDurationMs(media)
           }
+          val modified = stat.lastModifiedMs
+          if (modified > lastModified) {
+            lastModified = modified
+          }
+        }
 
-          folders[folderKey] =
-            FolderData(
-              path = folderPath,
-              name = leafStorageName(folderPath),
-              videoCount = mediaFiles.size,
-              totalSize = totalSize,
-              totalDuration = totalDuration,
-              lastModified = lastModified / 1000,
-              hasSubfolders = subdirectories.isNotEmpty(),
-            )
-        } else {
-          folders[folderKey]?.let { existing ->
-            val preferredPath = choosePreferredStoragePath(existing.path, folderPath)
+        if (existing == null) {
+          if (added.isNotEmpty()) {
             folders[folderKey] =
-              existing.copy(
-                path = preferredPath,
-                name = leafStorageName(preferredPath),
-                hasSubfolders = existing.hasSubfolders || subdirectories.isNotEmpty(),
+              FolderData(
+                path = folderPath,
+                name = leafStorageName(folderPath),
+                videoCount = added.size,
+                totalSize = totalSize,
+                totalDuration = totalDuration,
+                lastModified = lastModified / 1000,
+                hasSubfolders = subdirectories.isNotEmpty(),
               )
           }
+        } else {
+          val preferredPath = choosePreferredStoragePath(existing.path, folderPath)
+          folders[folderKey] =
+            existing.copy(
+              path = preferredPath,
+              name = leafStorageName(preferredPath),
+              videoCount = existing.videoCount + added.size,
+              totalSize = existing.totalSize + totalSize,
+              totalDuration = existing.totalDuration + totalDuration,
+              lastModified = maxOf(existing.lastModified, lastModified / 1000),
+              hasSubfolders = existing.hasSubfolders || subdirectories.isNotEmpty(),
+            )
         }
       }
 
@@ -1283,7 +1191,8 @@ object FolderViewScanner {
           options,
           noMediaPathFilter,
           visitedDirectories,
-          publisher,
+          countedKeys,
+          keyResolver,
         )
       }
     } catch (cancellation: CancellationException) {

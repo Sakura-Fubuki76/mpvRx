@@ -589,7 +589,6 @@
   <string name="pref_section_animations">动画</string>
   <string name="pref_anim_controls_style_title">控制项动画样式</string>
   <string name="pref_anim_video_open_title">视频打开动画</string>
-  <string name="pref_anim_screen_nav_style_title">屏幕导航样式</string>
   <string name="pref_anim_speed_title">动画速度</string>
   <string name="pref_anim_speed_very_fast">非常快（%.1f×）</string>
   <string name="pref_anim_speed_fast">快速（%.1f×）</string>
@@ -1365,7 +1364,7 @@
   <string name="ui_pan_zoom">平移与缩放</string>
   <string name="ui_decrease_zoom">缩小</string>
   <string name="ui_increase_zoom">放大</string>
-  <string name="ui_by_ritesh_pandit">作者：Ritesh Pandit</string>
+  <string name="ui_by_ritesh_pandit">作者：SakuraFubuki</string>
   <string name="ui_github">GitHub</string>
   <string name="ui_privacy_policy">隐私政策</string>
   <string name="ui_device_info">设备信息</string>
@@ -2722,7 +2721,7 @@
   <string name="watch_stats_media_breakdown">媒体分类统计</string>
   <string name="watch_stats_overall_playback">总体播放统计</string>
   <string name="network_server_no_matches">没有匹配的地址。您仍可手动输入。</string>
-  <string name="network_server_none_found">未找到广播服务的服务器。请确认两台设备处于同一网络后重试，或手动输入地址。</string>
+  <string name="network_server_none_found">未找到服务器。请确认两台设备处于同一网络后重试，或手动输入地址。</string>
   <string name="network_server_saved">已保存的地址</string>
   <string name="network_server_nearby">附近的服务器</string>
   <string name="network_server_this_device">此设备在局域网中的地址</string>
@@ -2731,7 +2730,7 @@
   <string name="network_server_scan">查找附近的服务器</string>
   <string name="network_server_scanning">正在查找附近的服务器…</string>
   <string name="network_server_scan_unavailable">发现功能不可用或未完成。请选择已保存的地址，或手动输入。</string>
-  <string name="network_server_discovery_hint">查找局域网中广播的服务器。设备地址仅为快捷入口；请在下方输入凭据。</string>
+  <string name="network_server_discovery_hint">查找局域网中的 SMB、FTP、SFTP、WebDAV 和 DLNA 服务器。设备地址仅为快捷入口；请在下方输入凭据。</string>
   <string name="network_smb_username_hint">使用您的用户名；域账户请使用 DOMAIN\\username。</string>
   <string name="pref_playstore_hidden_title">已选择的隐藏文件夹</string>
   <string name="pref_playstore_hidden_summary">选择一个文件夹，以包含其中的媒体和子文件夹。</string>
@@ -3322,4 +3321,9 @@
   <string name="floating_lyrics_dismiss">隐藏到下次打开 mpvRx</string>
   <string name="floating_lyrics_turn_off">关闭悬浮歌词</string>
   <string name="floating_lyrics_never">不再显示</string>
+  <string name="toast_media_file_missing">此文件已不存在，列表将刷新。</string>
+  <string name="update_use_ci_builds">Nightly 更新</string>
+  <string name="update_use_ci_builds_summary">接收每次推送到 master 构建的 Nightly 版本。点击通知中的下载即可开始安装。Nightly 版本可能包含不稳定的更改。</string>
+  <string name="update_beta_available">发现 Nightly 更新</string>
+  <string name="update_ci_rollback_warning">此版本会回滚到较早的应用代码。安装前请查看更新日志并备份你的设置。</string>
 </resources>

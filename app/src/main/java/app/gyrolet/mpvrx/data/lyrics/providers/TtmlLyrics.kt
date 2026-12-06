@@ -63,11 +63,12 @@ internal object TtmlLyrics {
           harden("http://xml.org/sax/features/external-general-entities", false)
           harden("http://xml.org/sax/features/external-parameter-entities", false)
           harden(XMLConstants.FEATURE_SECURE_PROCESSING)
-          runCatching { isExpandEntityReferences = false }
+          val _ = runCatching { isExpandEntityReferences = false }
         }
-      val builder = factory.newDocumentBuilder().apply {
-        setEntityResolver { _, _ -> InputSource(StringReader("")) }
-      }
+      val builder =
+        factory.newDocumentBuilder().apply {
+          setEntityResolver { _, _ -> InputSource(StringReader("")) }
+        }
       val document = builder.parse(InputSource(StringReader(content)))
       val paragraphs = document.getElementsByTagName("p")
       val lines = ArrayList<TimedLine>(paragraphs.length)
@@ -83,7 +84,7 @@ internal object TtmlLyrics {
     feature: String,
     value: Boolean = true,
   ) {
-    runCatching { setFeature(feature, value) }
+    val _ = runCatching { setFeature(feature, value) }
   }
 
   /**

@@ -44,8 +44,7 @@ private fun ribbonTones(palette: VisualizerPalette): RibbonTones =
   )
 
 /** Loud audio can accelerate the ribbon motion by at most thirty percent. */
-internal fun ribbonSpeedMultiplier(loudness: Float): Float =
-  1f + loudness.coerceIn(0f, 1f) * 0.30f
+internal fun ribbonSpeedMultiplier(loudness: Float): Float = 1f + loudness.coerceIn(0f, 1f) * 0.30f
 
 /** Keeps the default lift, then adds explicit system-volume and per-band audio response. */
 internal fun ribbonLiftScale(
@@ -63,7 +62,8 @@ internal fun ribbonLiftScale(
 
 /**
  * One UI 6 media-notification style visualizer: a solid ribbon grows above the elapsed
- * track, breathes with the music, and tapers back into the seekbar at the playhead.
+ * track, breathes with the music, and tapers back into the seekbar at the playhead. The middle
+ * ribbon also follows the voice and swells with every word.
  */
 @Composable
 internal fun WaveVisualizerOverlay(
@@ -87,6 +87,9 @@ internal fun WaveVisualizerOverlay(
   var loudness by remember { mutableFloatStateOf(0f) }
   var outputVolume by remember { mutableFloatStateOf(features.volumeScale.coerceIn(0f, 1f)) }
   var beatPulse by remember { mutableFloatStateOf(0f) }
+  var voicePulse by remember { mutableFloatStateOf(0f) }
+  // These features are unscaled; the output volume is applied to every ribbon below.
+  val voice = remember { VoiceMotion(volumeScaled = false) }
   LaunchedEffect(isPlaying, isSheetOpen) {
     if (!isPlaying || isSheetOpen) {
       beatPulse = 0f
@@ -94,12 +97,14 @@ internal fun WaveVisualizerOverlay(
     }
     var previous = 0L
     var beatWasActive = false
+
     fun responsiveLevel(value: Float): Float = sqrt(value.coerceIn(0f, 1f))
 
     while (true) {
       withFrameNanos { now ->
         val dt = if (previous == 0L) 0f else (now - previous) / 1_000_000_000f
         previous = now
+        voice.advance(features, dt)
         val lowTarget =
           responsiveLevel(
             features.subBass * 0.45f +
@@ -107,12 +112,14 @@ internal fun WaveVisualizerOverlay(
               features.beat * 0.12f +
               features.energy * 0.08f,
           )
+        // The middle ribbon also carries the voice, on top of its instrumental mids.
         val midTarget =
           responsiveLevel(
             features.lowMid * 0.25f +
               features.mid * 0.45f +
               features.energy * 0.20f +
-              features.spectralFlux.coerceIn(0f, 1f) * 0.10f,
+              features.spectralFlux.coerceIn(0f, 1f) * 0.10f +
+              voice.level * 0.45f,
           )
         val highTarget =
           responsiveLevel(
@@ -135,7 +142,7 @@ internal fun WaveVisualizerOverlay(
         highLevel += (highTarget - highLevel) * min(1f, dt * (if (highTarget > highLevel) 15f else 6f))
         loudness +=
           (loudnessTarget - loudness) *
-            min(1f, dt * (if (loudnessTarget > loudness) 10f else 3.5f))
+          min(1f, dt * (if (loudnessTarget > loudness) 10f else 3.5f))
         val volumeTarget = features.volumeScale.coerceIn(0f, 1f)
         outputVolume +=
           (volumeTarget - outputVolume) * min(1f, dt * 8f)
@@ -148,10 +155,13 @@ internal fun WaveVisualizerOverlay(
           highPhase += 0.22f * outputVolume
         }
         beatWasActive = beatActive
+        voicePulse = voice.pulse
         lowPhase +=
           dt * 1.15f * ribbonSpeedMultiplier(outputVolume * (loudness * 0.55f + lowLevel * 0.45f))
+        // Each word hurries the middle ribbon along for a moment instead of jumping its phase.
         midPhase +=
-          dt * 2f * ribbonSpeedMultiplier(outputVolume * (loudness * 0.55f + midLevel * 0.45f))
+          dt * 2f * ribbonSpeedMultiplier(outputVolume * (loudness * 0.55f + midLevel * 0.45f)) +
+          dt * 2.4f * voicePulse * outputVolume
         highPhase +=
           dt * 3.4f * ribbonSpeedMultiplier(outputVolume * (loudness * 0.55f + highLevel * 0.45f))
         frameNanos = now
@@ -259,7 +269,7 @@ internal fun WaveVisualizerOverlay(
       baseLift = 12.dp.toPx(),
       phase = midPhase,
       liftScale = middleLiftScale,
-      beatLift = 3.dp.toPx() * beatImpact,
+      beatLift = 3.dp.toPx() * beatImpact + 3.5.dp.toPx() * voicePulse * outputVolume,
     )
     drawRibbon(
       path = highRibbonPath,

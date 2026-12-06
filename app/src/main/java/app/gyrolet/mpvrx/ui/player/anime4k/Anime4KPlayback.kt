@@ -10,10 +10,10 @@
 package app.gyrolet.mpvrx.ui.player.anime4k
 
 import android.content.Context
-import android.util.Log
 import app.gyrolet.mpvrx.domain.anime4k.Anime4KManager
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.ThermalMonitor
+import app.gyrolet.mpvrx.utils.logging.Log
 
 internal data class Anime4KSelection(
   val mode: Anime4KManager.Mode,
@@ -96,7 +96,9 @@ internal fun selectRuntimeStableAnime4K(
   return Anime4KSelection(
     mode = fallbackMode,
     quality = Anime4KManager.Quality.FAST,
-    reason = "Runtime pressure detected (drop=$droppedFrames delayed=$delayedFrames mistimed=$mistimedFrames); downgraded to $fallbackMode/Fast",
+    reason =
+      "Runtime pressure detected (drop=$droppedFrames delayed=$delayedFrames mistimed=$mistimedFrames); " +
+        "downgraded to $fallbackMode/Fast",
   )
 }
 
@@ -163,10 +165,10 @@ private fun captureVideoGeometry(): VideoGeometrySnapshot =
 
 private fun restoreVideoGeometry(snapshot: VideoGeometrySnapshot) {
   snapshot.doubles.forEach { (prop, value) ->
-    runCatching { PlaybackSession.setPropertyDouble(prop, value) }
+    val _ = runCatching { PlaybackSession.setPropertyDouble(prop, value) }
   }
   snapshot.strings.forEach { (prop, value) ->
-    runCatching { PlaybackSession.setPropertyString(prop, value) }
+    val _ = runCatching { PlaybackSession.setPropertyString(prop, value) }
   }
 }
 

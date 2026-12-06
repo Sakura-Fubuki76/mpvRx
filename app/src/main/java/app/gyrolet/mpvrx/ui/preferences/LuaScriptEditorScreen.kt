@@ -91,7 +91,6 @@ import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton
 import app.gyrolet.mpvrx.presentation.components.AppDropdownMenu
 import app.gyrolet.mpvrx.presentation.components.AppDropdownMenuItem
 import app.gyrolet.mpvrx.presentation.components.ConfirmDialog
-import app.gyrolet.mpvrx.ui.components.AppToast as Toast
 import app.gyrolet.mpvrx.ui.editor.MpvHelpScreen
 import app.gyrolet.mpvrx.ui.editor.MpvScriptEditor
 import app.gyrolet.mpvrx.ui.icons.Icon
@@ -120,11 +119,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import org.koin.compose.koinInject
 import java.io.File
+import app.gyrolet.mpvrx.ui.components.AppToast as Toast
 
 @Serializable
 data class LuaScriptEditorScreen(
   val scriptName: String?,
-) : Screen, TvEdgeToEdgeScreen {
+) : Screen,
+  TvEdgeToEdgeScreen {
   @OptIn(ExperimentalMaterial3Api::class)
   @Composable
   override fun Content() {
@@ -199,7 +200,8 @@ data class LuaScriptEditorScreen(
       }
     }
 
-    BackHandler {
+    // Without unsaved changes, leaving is the navigation host's Back, which the gesture previews.
+    BackHandler(enabled = isFullscreen || hasUnsavedChanges) {
       if (isFullscreen) {
         isFullscreen = false
       } else {
@@ -226,23 +228,24 @@ data class LuaScriptEditorScreen(
     LaunchedEffect(scriptName, mpvConfStorageLocation) {
       if (scriptName != null && mpvConfStorageLocation.isNotBlank()) {
         withContext(Dispatchers.IO) {
-          runCatching {
-            val scriptFile = resolveLuaScriptsDir(context, mpvConfStorageLocation)?.findFile(scriptName)
-            if (scriptFile != null && scriptFile.exists()) {
-              val content =
-                context.contentResolver.openInputStream(scriptFile.uri)?.bufferedReader()?.use { reader ->
-                  reader.readText()
-                }
-              if (content != null) {
-                withContext(Dispatchers.Main) {
-                  loadedContent = content
-                  if (!userEditedWhileLoading) {
-                    scriptContent = content
+          val _ =
+            runCatching {
+              val scriptFile = resolveLuaScriptsDir(context, mpvConfStorageLocation)?.findFile(scriptName)
+              if (scriptFile != null && scriptFile.exists()) {
+                val content =
+                  context.contentResolver.openInputStream(scriptFile.uri)?.bufferedReader()?.use { reader ->
+                    reader.readText()
+                  }
+                if (content != null) {
+                  withContext(Dispatchers.Main) {
+                    loadedContent = content
+                    if (!userEditedWhileLoading) {
+                      scriptContent = content
+                    }
                   }
                 }
               }
             }
-          }
         }
       }
     }
@@ -256,7 +259,7 @@ data class LuaScriptEditorScreen(
             context.getString(R.string.ui_please_enter_a_file_name),
             Toast.LENGTH_SHORT,
           ).show()
-        runCatching { fileNameFocusRequester.requestFocus() }
+        val _ = runCatching { fileNameFocusRequester.requestFocus() }
         return
       }
 
@@ -665,8 +668,12 @@ data class LuaScriptEditorScreen(
                     modifier =
                       Modifier
                         .height(38.dp)
-                        .appPressFeedback(saveInteraction, enabled = canSave, pressedScale = 0.96f, reduceMotion = reduceMotion)
-                        .tvFocusHighlight(CircleShape),
+                        .appPressFeedback(
+                          saveInteraction,
+                          enabled = canSave,
+                          pressedScale = 0.96f,
+                          reduceMotion = reduceMotion,
+                        ).tvFocusHighlight(CircleShape),
                   ) {
                     Row(
                       modifier = Modifier.padding(horizontal = 14.dp),
@@ -1043,4 +1050,3 @@ private fun ScriptExtensionSegment(
     }
   }
 }
-

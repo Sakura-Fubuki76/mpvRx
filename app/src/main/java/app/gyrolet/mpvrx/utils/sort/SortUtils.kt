@@ -110,9 +110,13 @@ object SortUtils {
       val DEFAULT = NaturalOrderComparator(ignoreCase = true, shouldSkip = { false })
     }
 
-    override fun compare(a: String, b: String): Int {
-      fun normalized(value: String) = value.filterNot(shouldSkip).let {
-        if (ignoreCase) it.lowercase(Locale.ROOT) else it
+    override fun compare(
+      a: String,
+      b: String,
+    ): Int {
+      fun normalized(value: String) =
+        value.filterNot(shouldSkip).let {
+          if (ignoreCase) it.lowercase(Locale.ROOT) else it
       }
       val first = normalized(a)
       val second = normalized(b)

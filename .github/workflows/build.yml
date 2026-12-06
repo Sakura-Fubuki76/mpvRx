@@ -6,6 +6,10 @@ on:
       - master
   pull_request:
   workflow_dispatch:
+    inputs:
+      rollback_sha:
+        description: Optional full SHA of an older master commit to rebuild as a Nightly rollback
+        type: string
 
 permissions:
   contents: read
@@ -15,18 +19,94 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare:
+    name: Resolve build source and Nightly version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      ci_code: ${{ steps.source.outputs.ci_code }}
+      stable_version: ${{ steps.source.outputs.stable_version }}
+      source_version: ${{ steps.source.outputs.source_version }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.repository == 'Sakura-Fubuki76/mpvRx' && github.ref == 'refs/heads/master'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Allocate the Nightly version in master's next stable band
+        id: source
+        env:
+          ROLLBACK_SHA: ${{ inputs.rollback_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" != Sakura-Fubuki76/mpvRx || "$GITHUB_REF" != refs/heads/master ]]; then
+            test -z "$ROLLBACK_SHA" || { echo "::error::Rollbacks can only be dispatched on the official master branch"; exit 1; }
+            echo "source_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          code=$(sed -nE 's/^val releaseVersionCode = ([0-9_]+)$/\1/p' app/build.gradle.kts | tr -d _)
+          band=$(sed -nE 's/^val versionCodeBandSize = ([0-9_]+)$/\1/p' app/build.gradle.kts | tr -d _)
+          version_pattern='s/^[[:space:]]+versionName = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p'
+          stable_version=$(sed -nE "$version_pattern" app/build.gradle.kts)
+          if [[ ! "$code" =~ ^[0-9]+$ || ! "$band" =~ ^[0-9]+$ || -z "$stable_version" ]]; then
+            echo "::error::Could not read the stable version band from app/build.gradle.kts"
+            exit 1
+          fi
+          if (( GITHUB_RUN_NUMBER < 1 || GITHUB_RUN_NUMBER >= band )); then
+            echo "::error::CI run number no longer fits in the stable version band"
+            exit 1
+          fi
+
+          source_sha="$GITHUB_SHA"
+          if [[ -n "$ROLLBACK_SHA" ]]; then
+            if [[ ! "$ROLLBACK_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+               ! git merge-base --is-ancestor "$ROLLBACK_SHA" "$GITHUB_SHA"; then
+              echo "::error::Choose a full SHA already on master"
+              exit 1
+            fi
+            if ! git grep -q 'ciUpdateBaseCode' "$ROLLBACK_SHA" -- app/build.gradle.kts; then
+              echo "::error::That commit predates CI update versioning"
+              exit 1
+            fi
+            if ! git diff --quiet "$ROLLBACK_SHA" "$GITHUB_SHA" -- app/schemas; then
+              echo "::error::That commit uses a different app database schema"
+              exit 1
+            fi
+            source_sha="$ROLLBACK_SHA"
+          fi
+          source_version=$(git show "$source_sha:app/build.gradle.kts" | sed -nE "$version_pattern")
+          test -n "$source_version"
+          {
+            echo "source_sha=$source_sha"
+            echo "ci_code=$((code * band + band - 1 + GITHUB_RUN_NUMBER))"
+            echo "stable_version=$stable_version"
+            echo "source_version=$source_version"
+          } >> "$GITHUB_OUTPUT"
+
   build:
     name: Build Standard APKs
+    needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+      short_sha: ${{ steps.metadata.outputs.short_sha }}
+      commit_subject: ${{ steps.metadata.outputs.commit_subject }}
     env:
       APK_DIR: standard
       APK_ABIS: universal arm64-v8a armeabi-v7a x86 x86_64
+      CI_UPDATE_CODE: ${{ needs.prepare.outputs.ci_code }}
+      CI_STABLE_VERSION: ${{ needs.prepare.outputs.stable_version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
           submodules: recursive
           # The fork native YUV bridge requires libyuv; version metadata needs full history.
           fetch-depth: 0
@@ -37,9 +117,15 @@ jobs:
         run: |
           set -euo pipefail
           short_sha="$(git rev-parse --short HEAD)"
+          commit_subject="$(git log -1 --pretty=%s)"
           echo "SHORT_SHA=$short_sha" >> "$GITHUB_ENV"
           echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
           echo "COMMIT_COUNT=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          {
+            echo "commit_subject<<EOF_SUBJECT"
+            echo "$commit_subject"
+            echo "EOF_SUBJECT"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -58,9 +144,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew assembleStandardRelease --stacktrace --no-daemon --max-workers=2
+          update_args=()
+          if [[ -n "$CI_UPDATE_CODE" ]]; then
+            update_args+=("-PciUpdateBaseCode=$CI_UPDATE_CODE" "-PciStableVersion=$CI_STABLE_VERSION")
+          fi
+          ./gradlew assembleStandardRelease "${update_args[@]}" --stacktrace --no-daemon --max-workers=2
 
       - name: Sign APKs when signing secrets are available
+        id: sign
         shell: bash
         env:
           SIGNING_KEYSTORE: ${{ secrets.SIGNING_KEYSTORE }}
@@ -75,6 +166,7 @@ jobs:
 
           if [[ -z "$SIGNING_KEYSTORE" ]]; then
             echo "SIGNING_KEYSTORE is unavailable (expected for untrusted fork PRs); keeping CI APKs unsigned."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -125,6 +217,7 @@ jobs:
           for abi in $APK_ABIS; do
             sign_apk "$out_dir" "app-${APK_DIR}-${abi}-release" "${APK_DIR} ${abi} release"
           done
+          echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Verify expected flavor outputs
         shell: bash
@@ -183,3 +276,109 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+  publish-nightly:
+    name: Publish Nightly prerelease
+    needs: [prepare, build]
+    if: >-
+      needs.prepare.outputs.ci_code != '' &&
+      needs.build.outputs.signed == 'true' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+      SOURCE_VERSION: ${{ needs.prepare.outputs.source_version }}
+      SHORT_SHA: ${{ needs.build.outputs.short_sha }}
+      COMMIT_SUBJECT: ${{ needs.build.outputs.commit_subject }}
+      CI_UPDATE_CODE: ${{ needs.prepare.outputs.ci_code }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: app-standard-*-release-*
+          merge-multiple: true
+          path: ci-apks
+
+      - name: Verify APKs and publish Nightly prerelease
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_tag="ci-$CI_UPDATE_CODE"
+          if [[ "$SOURCE_SHA" != "$GITHUB_SHA" ]]; then
+            release_tag+=-rollback
+          fi
+
+          apkanalyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          apksigner="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          test -x "$apkanalyzer"
+          test -x "$apksigner"
+
+          scratch=$(mktemp -d "$RUNNER_TEMP/mpvrx-nightly.XXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          mkdir -p "$scratch/assets"
+
+          stage_apk() {
+            local variant=$1 file=$2 abi_code=$3 output expected
+            expected=$((CI_UPDATE_CODE * 10 + abi_code))
+            test -s "$file"
+            "$apksigner" verify "$file"
+            if [[ "$("$apkanalyzer" manifest application-id "$file")" != app.gyrolet.mpvrx ||
+                  "$("$apkanalyzer" manifest version-code "$file")" != "$expected" ||
+                  "$("$apkanalyzer" manifest version-name "$file")" != "$SOURCE_VERSION" ]]; then
+              echo "::error::Unexpected package ID or version in $file (expected $SOURCE_VERSION, code $expected)"
+              exit 1
+            fi
+            output="$scratch/assets/mpvRx-$variant-$release_tag.apk"
+            cp "$file" "$output"
+          }
+
+          stage_apk universal ci-apks/app-standard-universal-release.apk 0
+          stage_apk armeabi-v7a ci-apks/app-standard-armeabi-v7a-release.apk 1
+          stage_apk arm64-v8a ci-apks/app-standard-arm64-v8a-release.apk 2
+          stage_apk x86 ci-apks/app-standard-x86-release.apk 3
+          stage_apk x86_64 ci-apks/app-standard-x86_64-release.apk 4
+
+          (
+            cd "$scratch/assets"
+            sha256sum ./*.apk > "$scratch/checksums.txt"
+          )
+
+          cat > "$scratch/notes.md" <<EOF
+          Automated Nightly build from \`master\` commit [\`${SHORT_SHA}\`](https://github.com/${GH_REPO}/commit/${SOURCE_SHA}).
+
+          - **Base version:** \`${SOURCE_VERSION}\`
+          - **Commit:** ${COMMIT_SUBJECT}
+
+          ### SHA-256 checksums
+
+          \`\`\`text
+          $(cat "$scratch/checksums.txt")
+          \`\`\`
+          EOF
+
+          if gh release view "$release_tag" >/dev/null 2>&1; then
+            gh release delete "$release_tag" --cleanup-tag --yes
+          fi
+
+          gh release create "$release_tag" \
+            --target "$SOURCE_SHA" \
+            --prerelease \
+            --latest=false \
+            --title "mpvRx Nightly ${SOURCE_VERSION} (${SHORT_SHA})" \
+            --notes-file "$scratch/notes.md" \
+            "$scratch/assets/"*.apk
+
+          # Keep the 3 most recent Nightly prereleases so the Releases page stays tidy.
+          mapfile -t old_tags < <(
+            gh api "repos/${GH_REPO}/releases?per_page=50" \
+              --jq '[.[] | select(.prerelease == true and (.tag_name | test("^ci-[0-9]+(-rollback)?$"))) | .tag_name][3:][]'
+          )
+          for old_tag in "${old_tags[@]}"; do
+            if [[ -n "$old_tag" && "$old_tag" != "$release_tag" ]]; then
+              gh release delete "$old_tag" --cleanup-tag --yes || true
+            fi
+          done

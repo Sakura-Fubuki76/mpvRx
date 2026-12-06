@@ -9,7 +9,6 @@
 
 package app.gyrolet.mpvrx.ui.browser.components
 
-import app.gyrolet.mpvrx.ui.components.AppToast as Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -22,8 +21,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -31,8 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import app.gyrolet.mpvrx.presentation.components.AppDropdownMenu as DropdownMenu
-import app.gyrolet.mpvrx.presentation.components.AppDropdownMenuItem as DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -44,8 +41,6 @@ import androidx.compose.material3.TopAppBarColors
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import app.gyrolet.mpvrx.ui.background.SeasonalEvent
-import app.gyrolet.mpvrx.ui.background.rememberSeasonalEvent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,14 +49,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -71,30 +66,60 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.AppearancePreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
+import app.gyrolet.mpvrx.ui.background.SeasonalEvent
+import app.gyrolet.mpvrx.ui.background.rememberSeasonalEvent
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
-import app.gyrolet.mpvrx.ui.theme.DarkMode
 import app.gyrolet.mpvrx.ui.theme.AppMotion
-import app.gyrolet.mpvrx.ui.utils.rememberAppHaptics
-import app.gyrolet.mpvrx.ui.theme.LocalThemeTransitionState
+import app.gyrolet.mpvrx.ui.theme.DarkMode
 import app.gyrolet.mpvrx.ui.theme.LocalAppWallpaperActive
+import app.gyrolet.mpvrx.ui.theme.LocalThemeTransitionState
 import app.gyrolet.mpvrx.ui.theme.onWallpaper
+import app.gyrolet.mpvrx.ui.utils.rememberAppHaptics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import app.gyrolet.mpvrx.presentation.components.AppDropdownMenu as DropdownMenu
+import app.gyrolet.mpvrx.presentation.components.AppDropdownMenuItem as DropdownMenuItem
+import app.gyrolet.mpvrx.ui.components.AppToast as Toast
+
+internal val BrowserHeaderCornerRadius = 20.dp
+internal val BrowserHeaderShape =
+  RoundedCornerShape(bottomStart = BrowserHeaderCornerRadius, bottomEnd = BrowserHeaderCornerRadius)
+
+@Composable
+internal fun browserHeaderColor(): Color =
+  when {
+    LocalAppWallpaperActive.current -> Color.Transparent
+    MaterialTheme.colorScheme.background == Color.Black -> Color.Black
+    else -> MaterialTheme.colorScheme.surfaceContainer
+  }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun browserTopBarColors(containerColor: Color = browserHeaderColor()): TopAppBarColors =
+  TopAppBarDefaults.topAppBarColors(
+    containerColor = containerColor,
+    titleContentColor = MaterialTheme.colorScheme.onSurface.onWallpaper(),
+    navigationIconContentColor = MaterialTheme.colorScheme.onSurface.onWallpaper(),
+    actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant.onWallpaper(),
+  )
 
 private fun Modifier.browserTopBarFocus(enabled: Boolean = true): Modifier =
   tvFocusHighlight(CircleShape, enabled = enabled, focusedScale = 1.06f)
 
 @Composable
-private fun SeasonalTitleIcon(event: SeasonalEvent, modifier: Modifier = Modifier) {
+private fun SeasonalTitleIcon(
+  event: SeasonalEvent,
+  modifier: Modifier = Modifier,
+) {
   val context = LocalContext.current
   val greeting = stringResource(event.greetingRes)
   val toast = remember(context) { Toast.makeText(context.applicationContext, "", Toast.LENGTH_SHORT) }
@@ -185,9 +210,11 @@ fun BrowserTopBar(
 ) {
   val reducedMotion = AppMotion.shouldReduceMotion()
   val haptics = rememberAppHaptics()
+  val toolbarColors = colors ?: browserTopBarColors()
+  val contentColors = toolbarColors.copy(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent)
   AnimatedContent(
     targetState = isInSelectionMode,
-    modifier = modifier,
+    modifier = modifier.background(toolbarColors.containerColor, BrowserHeaderShape),
     transitionSpec = {
       val enter = fadeIn(tween(if (reducedMotion) 0 else 180))
       val exit = fadeOut(tween(if (reducedMotion) 0 else 100))
@@ -202,7 +229,8 @@ fun BrowserTopBar(
     val outgoing = selectionMode != isInSelectionMode
     val toolbarModifier =
       if (outgoing) {
-        Modifier.clearAndSetSemantics { }
+        Modifier
+          .clearAndSetSemantics { }
           .onPreviewKeyEvent { true }
           .pointerInput(Unit) {
             awaitPointerEventScope {
@@ -234,7 +262,7 @@ fun BrowserTopBar(
         onRestore = onRestoreClick,
         modifier = toolbarModifier,
         useRemoveIcon = useRemoveIcon,
-        colors = colors,
+        colors = contentColors,
         additionalActions = additionalActions,
       )
     } else {
@@ -252,7 +280,7 @@ fun BrowserTopBar(
         modifier = toolbarModifier,
         onTitleLongPress = onTitleLongPress,
         onTitleDoubleTap = onTitleDoubleTap,
-        colors = colors,
+        colors = contentColors,
         forceHeadlineSmall = forceHeadlineSmall,
         customTitle = customTitle,
       )
@@ -279,12 +307,11 @@ private fun NormalTopBar(
   modifier: Modifier = Modifier,
   onTitleLongPress: (() -> Unit)?,
   onTitleDoubleTap: (() -> Unit)? = null,
-  colors: TopAppBarColors? = null,
+  colors: TopAppBarColors,
   forceHeadlineSmall: Boolean = false,
   customTitle: (@Composable () -> Unit)? = null,
 ) {
   val preferences = koinInject<AppearancePreferences>()
-  val wallpaperActive = LocalAppWallpaperActive.current
   val darkMode by preferences.darkMode.collectAsState()
   val darkTheme = isSystemInDarkTheme()
   val themeTransition = LocalThemeTransitionState.current
@@ -338,20 +365,7 @@ private fun NormalTopBar(
   )
 
   TopAppBar(
-    colors =
-      colors ?: TopAppBarDefaults.topAppBarColors(
-        containerColor =
-          if (wallpaperActive) {
-            Color.Transparent
-          } else if (MaterialTheme.colorScheme.background == Color.Black) {
-            Color.Black
-          } else {
-            MaterialTheme.colorScheme.surfaceContainer
-          },
-        titleContentColor = MaterialTheme.colorScheme.onSurface.onWallpaper(),
-        navigationIconContentColor = MaterialTheme.colorScheme.onSurface.onWallpaper(),
-        actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant.onWallpaper(),
-      ),
+    colors = colors,
     title = {
       if (customTitle != null) {
         customTitle()
@@ -533,7 +547,7 @@ private fun SelectionTopBar(
   useRemoveIcon: Boolean = false,
   onMoveToSecure: (() -> Unit)? = null,
   onRestore: (() -> Unit)? = null,
-  colors: TopAppBarColors? = null,
+  colors: TopAppBarColors,
   additionalActions: @Composable RowScope.() -> Unit = { },
 ) {
   var showDropdown by remember { mutableStateOf(false) }
@@ -544,20 +558,7 @@ private fun SelectionTopBar(
   val selectionActionCount = listOfNotNull(onSelectAll, onInvertSelection).size + 1
 
   TopAppBar(
-    colors =
-      colors ?: TopAppBarDefaults.topAppBarColors(
-        containerColor =
-          if (wallpaperActive) {
-            Color.Transparent
-          } else if (MaterialTheme.colorScheme.background == Color.Black) {
-            Color.Black
-          } else {
-            MaterialTheme.colorScheme.surfaceContainer
-          },
-        titleContentColor = MaterialTheme.colorScheme.onSurface.onWallpaper(),
-        navigationIconContentColor = MaterialTheme.colorScheme.onSurface.onWallpaper(),
-        actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant.onWallpaper(),
-      ),
+    colors = colors,
     title = {
       Box {
         Row(
@@ -565,13 +566,13 @@ private fun SelectionTopBar(
           modifier =
             Modifier
               .clip(selectionDropdownShape)
-              .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (wallpaperActive) 0.78f else 1f))
-              .border(
+              .background(
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (wallpaperActive) 0.78f else 1f),
+              ).border(
                 1.dp,
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (wallpaperActive) 0.5f else 0.35f),
                 selectionDropdownShape,
-              )
-              .tvFocusHighlight(selectionDropdownShape, focusedScale = 1.02f)
+              ).tvFocusHighlight(selectionDropdownShape, focusedScale = 1.02f)
               .clickable { showDropdown = true }
               .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
@@ -590,8 +591,10 @@ private fun SelectionTopBar(
                   (fadeIn(tween(0)) togetherWith fadeOut(tween(0))).using(null)
                 } else {
                   val direction = if (targetState > initialState) 1 else -1
-                  ((fadeIn(tween(160)) + slideInVertically(tween(160)) { it * direction / 3 }) togetherWith
-                    (fadeOut(tween(100)) + slideOutVertically(tween(100)) { -it * direction / 3 })).using(null)
+                  (
+                    (fadeIn(tween(160)) + slideInVertically(tween(160)) { it * direction / 3 }) togetherWith
+                      (fadeOut(tween(100)) + slideOutVertically(tween(100)) { -it * direction / 3 })
+                  ).using(null)
                 }
               },
               label = "selectionCount",
@@ -794,9 +797,6 @@ private fun SelectionTopBar(
         }
       }
     },
-    modifier =
-      modifier.clip(
-        RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomStart = 28.dp, bottomEnd = 28.dp),
-      ),
+    modifier = modifier,
   )
 }

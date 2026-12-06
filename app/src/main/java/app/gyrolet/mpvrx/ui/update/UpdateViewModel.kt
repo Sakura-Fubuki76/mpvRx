@@ -11,22 +11,25 @@ package app.gyrolet.mpvrx.ui.update
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.domain.update.Asset
 import app.gyrolet.mpvrx.domain.update.Release
-import app.gyrolet.mpvrx.domain.update.UpdateManager
 import app.gyrolet.mpvrx.domain.update.UpdateInstaller
+import app.gyrolet.mpvrx.domain.update.UpdateManager
 import app.gyrolet.mpvrx.domain.update.UpdateStage
 import app.gyrolet.mpvrx.domain.update.UpdateTaskState
 import app.gyrolet.mpvrx.domain.update.UpdateWork
+import app.gyrolet.mpvrx.utils.logging.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -52,13 +55,18 @@ data class UpdateUiState(
   val queued: Boolean = false,
 )
 
-class UpdateViewModel(application: Application) : AndroidViewModel(application) {
+class UpdateViewModel(
+  application: Application,
+) : AndroidViewModel(application) {
   private val updateManager = UpdateManager(application)
   private val prefs = application.getSharedPreferences("mpvrx_prefs", Context.MODE_PRIVATE)
-  private val _isAutoUpdateEnabled = MutableStateFlow(
-    BuildConfig.ENABLE_UPDATE_FEATURE && prefs.getBoolean("auto_update", false),
-  )
+  private val _isAutoUpdateEnabled =
+    MutableStateFlow(
+      BuildConfig.ENABLE_UPDATE_FEATURE && prefs.getBoolean("auto_update", false),
+    )
   val isAutoUpdateEnabled = _isAutoUpdateEnabled.asStateFlow()
+  private val _usesCiUpdates = MutableStateFlow<Boolean>(UpdateManager.usesCiUpdates(application))
+  val usesCiUpdates: StateFlow<Boolean> = _usesCiUpdates.asStateFlow()
   private val _isAutoInstallEnabled = MutableStateFlow(UpdateWork.automaticEnabled(application))
   val isAutoInstallEnabled = _isAutoInstallEnabled.asStateFlow()
 
@@ -66,6 +74,8 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
   val uiState = _uiState.asStateFlow()
   private var checkJob: Job? = null
   private var selectionJob: Job? = null
+  private var lastCiCheckAt: Long? = null
+  private var lastOfferedCiTag: String? = null
 
   init {
     if (BuildConfig.ENABLE_UPDATE_FEATURE) {
@@ -76,7 +86,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     if (BuildConfig.ENABLE_UPDATE_FEATURE && _isAutoUpdateEnabled.value) {
       viewModelScope.launch {
         delay(UPDATE_CHECK_STARTUP_DELAY_MS)
-        if (_isAutoUpdateEnabled.value) checkForUpdate()
+        if (_isAutoUpdateEnabled.value && !_usesCiUpdates.value) checkForUpdate()
       }
     }
   }
@@ -94,12 +104,43 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     if (enabled) checkForUpdate() else checkJob?.cancel()
   }
 
+  fun toggleCiUpdates(enabled: Boolean) {
+    if (!UpdateManager.supportsCiUpdates ||
+      busy() ||
+      _uiState.value.awaitingApproval ||
+      _usesCiUpdates.value == enabled
+    ) {
+      return
+    }
+    stopChecking()
+    prefs.edit().putBoolean(UpdateManager.CI_UPDATES_KEY, enabled).apply()
+    _usesCiUpdates.value = enabled
+    _uiState.value = UpdateUiState()
+    lastCiCheckAt = null
+    lastOfferedCiTag = null
+    if (!enabled) UpdateWork.dismissBetaOffer(getApplication())
+    UpdateWork.schedule(getApplication())
+    if (enabled || _isAutoUpdateEnabled.value) checkForUpdate()
+  }
+
+  /** Called only while the browser is in the foreground and Beta Update is enabled. */
+  suspend fun watchCiUpdates() {
+    delay(UPDATE_CHECK_STARTUP_DELAY_MS)
+    while (_usesCiUpdates.value) {
+      checkForUpdate()
+      delay(CI_CHECK_INTERVAL_MS)
+    }
+  }
+
   fun retryCheck() = checkForUpdate(manual = true)
 
   fun showPendingUpdate() {
     applyTask(UpdateWork.state(getApplication()).value)
-    if (_uiState.value.release != null) _uiState.update { it.copy(visible = true) }
-    else checkForUpdate(manual = true)
+    if (_uiState.value.release != null) {
+      _uiState.update { it.copy(visible = true) }
+    } else {
+      checkForUpdate(manual = true)
+    }
   }
 
   fun checkForUpdate(manual: Boolean = false) {
@@ -109,29 +150,45 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
       return
     }
     if (!manual && _uiState.value.visible) return
-    checkJob?.cancel()
-    if (manual) _uiState.update { it.copy(visible = true, checking = true, checkError = false, noUpdate = false) }
-    checkJob = viewModelScope.launch {
-      try {
-        val release = updateManager.checkForUpdate(forceShow = manual)
-        ensureActive()
-        if (busy()) return@launch
-        val asset = release?.let(updateManager::selectUpdateAsset)
-        if (release != null && asset != null) {
-          _uiState.value = UpdateUiState(visible = true, release = release, asset = asset, selecting = true)
-          val file = updateManager.getApkFile(release)
-          ensureActive()
-          _uiState.update { it.copy(readyToInstall = file != null, selecting = false) }
-        } else if (manual) {
-          _uiState.update { it.copy(checking = false, noUpdate = true) }
-        }
-      } catch (cancellation: CancellationException) {
-        throw cancellation
-      } catch (_: Exception) {
-        if (manual) _uiState.update { it.copy(checking = false, selecting = false, checkError = true) }
-        else _uiState.update { it.copy(selecting = false) }
-      }
+    if (_usesCiUpdates.value) {
+      val now = SystemClock.elapsedRealtime()
+      if (!manual && lastCiCheckAt?.let { now - it < CI_CHECK_INTERVAL_MS } == true) return
+      lastCiCheckAt = now
     }
+    checkJob?.cancel()
+    if (manual) _uiState.value = UpdateUiState(visible = true, checking = true)
+    checkJob =
+      viewModelScope.launch {
+        try {
+          val release = updateManager.checkForUpdate(forceShow = manual)
+          ensureActive()
+          if (busy()) return@launch
+          val asset = release?.let(updateManager::selectUpdateAsset)
+          if (release != null && asset != null) {
+            if (release.isCiBuild) {
+              UpdateWork.offerBetaUpdate(getApplication(), release)
+              ensureActive()
+              if (!manual && lastOfferedCiTag == release.tagName) return@launch
+              lastOfferedCiTag = release.tagName
+            }
+            _uiState.value = UpdateUiState(visible = true, release = release, asset = asset, selecting = true)
+            val file = updateManager.getApkFile(release)
+            ensureActive()
+            _uiState.update { it.copy(readyToInstall = file != null, selecting = false) }
+          } else if (manual) {
+            _uiState.update { it.copy(checking = false, noUpdate = true) }
+          }
+        } catch (cancellation: CancellationException) {
+          throw cancellation
+        } catch (error: Exception) {
+          Log.w("AppUpdate", "Update check failed", error)
+          if (manual) {
+            _uiState.update { it.copy(checking = false, selecting = false, checkError = true) }
+          } else {
+            _uiState.update { it.copy(selecting = false) }
+          }
+        }
+      }
   }
 
   fun downloadUpdate() {
@@ -165,28 +222,33 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
     if (!BuildConfig.ENABLE_UPDATE_FEATURE || busy() || state.selecting || !state.readyToInstall) return
     val release = state.release ?: return
     _uiState.update { it.copy(selecting = true, installError = false, installPermissionRequired = false) }
-    selectionJob = viewModelScope.launch {
-      try {
-        val file = updateManager.getApkFile(release)
-        ensureActive()
-        if (file == null) {
-          _uiState.update { it.copy(readyToInstall = false, downloadError = true) }
-          return@launch
-        }
-        withContext(Dispatchers.IO) {
-          if (UpdateWork.state(getApplication()).value.release?.tagName != release.tagName) {
-            UpdateWork.update(getApplication()) { UpdateTaskState(release = release, stage = UpdateStage.READY) }
+    selectionJob =
+      viewModelScope.launch {
+        try {
+          val file = updateManager.getApkFile(release)
+          ensureActive()
+          if (file == null) {
+            _uiState.update { it.copy(readyToInstall = false, downloadError = true) }
+            return@launch
           }
-          UpdateInstaller.requestUserInstall(getApplication(), release)
+          withContext(Dispatchers.IO) {
+            if (UpdateWork
+                .state(getApplication())
+                .value.release
+                ?.tagName != release.tagName
+            ) {
+              UpdateWork.update(getApplication()) { UpdateTaskState(release = release, stage = UpdateStage.READY) }
+            }
+            UpdateInstaller.requestUserInstall(getApplication(), release)
+          }
+        } catch (cancellation: CancellationException) {
+          throw cancellation
+        } catch (_: Exception) {
+          _uiState.update { it.copy(installError = true) }
+        } finally {
+          _uiState.update { it.copy(selecting = false) }
         }
-      } catch (cancellation: CancellationException) {
-        throw cancellation
-      } catch (_: Exception) {
-        _uiState.update { it.copy(installError = true) }
-      } finally {
-        _uiState.update { it.copy(selecting = false) }
       }
-    }
   }
 
   fun dismiss() {
@@ -198,7 +260,10 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
   fun ignoreVersion() {
     if (busy() || _uiState.value.awaitingApproval) return
-    _uiState.value.release?.let { updateManager.ignoreVersion(it.tagName) }
+    _uiState.value.release?.let { release ->
+      updateManager.ignoreVersion(release)
+      if (release.isCiBuild) UpdateWork.dismissBetaOffer(getApplication(), release.tagName)
+    }
     dismiss()
   }
 
@@ -228,8 +293,9 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         awaitingApproval = task.stage == UpdateStage.APPROVAL,
         queued = task.stage == UpdateStage.QUEUED,
         progress = task.progress,
-        readyToInstall = task.stage in setOf(UpdateStage.READY, UpdateStage.APPROVAL, UpdateStage.PERMISSION) ||
-          (task.stage == UpdateStage.FAILED && !task.downloadError),
+        readyToInstall =
+          task.stage in setOf(UpdateStage.READY, UpdateStage.APPROVAL, UpdateStage.PERMISSION) ||
+            (task.stage == UpdateStage.FAILED && !task.downloadError),
         downloadError = task.stage == UpdateStage.FAILED && task.downloadError,
         installError = task.stage == UpdateStage.FAILED && !task.downloadError,
         installPermissionRequired = task.stage == UpdateStage.PERMISSION,
@@ -239,5 +305,6 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
   private companion object {
     const val UPDATE_CHECK_STARTUP_DELAY_MS = 1500L
+    const val CI_CHECK_INTERVAL_MS = 5 * 60 * 1000L
   }
 }

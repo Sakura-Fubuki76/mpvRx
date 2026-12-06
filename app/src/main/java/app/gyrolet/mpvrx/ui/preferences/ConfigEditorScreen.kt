@@ -9,9 +9,6 @@
 
 package app.gyrolet.mpvrx.ui.preferences
 
-import app.gyrolet.mpvrx.ui.tv.tvContentFocus
-
-import app.gyrolet.mpvrx.ui.components.AppToast as Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,8 +17,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import app.gyrolet.mpvrx.presentation.components.AppAlertDialog as AlertDialog
-import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton as TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -53,6 +48,7 @@ import app.gyrolet.mpvrx.ui.editor.MpvScriptEditor
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.MpvConfigCache
+import app.gyrolet.mpvrx.ui.tv.tvContentFocus
 import app.gyrolet.mpvrx.ui.utils.LocalBackStack
 import app.gyrolet.mpvrx.ui.utils.navigateTo
 import app.gyrolet.mpvrx.ui.utils.popSafely
@@ -63,6 +59,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import org.koin.compose.koinInject
 import java.io.File
+import app.gyrolet.mpvrx.presentation.components.AppAlertDialog as AlertDialog
+import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton as TextButton
+import app.gyrolet.mpvrx.ui.components.AppToast as Toast
 
 @Serializable
 data class ConfigEditorScreen(
@@ -121,7 +120,8 @@ data class ConfigEditorScreen(
       }
     }
 
-    BackHandler { requestClose() }
+    // Without unsaved changes, leaving is the navigation host's Back, which the gesture previews.
+    BackHandler(enabled = hasUnsavedChanges) { requestClose() }
 
     LaunchedEffect(configText, hasUnsavedChanges) {
       if (hasUnsavedChanges) {
@@ -155,20 +155,29 @@ data class ConfigEditorScreen(
     LaunchedEffect(mpvConfStorageLocation, fileName) {
       configLoaded = false
       try {
-        val content = withContext(Dispatchers.IO) {
-          val external = if (mpvConfStorageLocation.isNotBlank())
-            DocumentFile.fromTreeUri(context, mpvConfStorageLocation.toUri())?.findFile(fileName) else null
-          when {
-            external != null && external.exists() -> context.contentResolver.openInputStream(external.uri)?.bufferedReader()?.use { it.readText() }
-              ?: error("Unable to read $fileName")
-            File(context.filesDir, fileName).exists() -> File(context.filesDir, fileName).readText()
-            else -> initialValue
+        val content =
+          withContext(Dispatchers.IO) {
+            val external =
+              if (mpvConfStorageLocation.isNotBlank()) {
+                DocumentFile.fromTreeUri(context, mpvConfStorageLocation.toUri())?.findFile(fileName)
+              } else {
+                null
+              }
+            when {
+              external != null && external.exists() ->
+                context.contentResolver.openInputStream(external.uri)?.bufferedReader()?.use { it.readText() }
+                  ?: error("Unable to read $fileName")
+              File(context.filesDir, fileName).exists() -> File(context.filesDir, fileName).readText()
+              else -> initialValue
+            }
           }
-        }
         if (!hasUnsavedChanges) configText = content
         configLoaded = true
-      } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-      catch (error: Exception) { Toast.makeText(context, "Unable to read $fileName", Toast.LENGTH_LONG).show() }
+      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+      } catch (error: Exception) {
+        Toast.makeText(context, "Unable to read $fileName", Toast.LENGTH_LONG).show()
+      }
     }
 
     fun saveConfig() {
@@ -297,11 +306,12 @@ data class ConfigEditorScreen(
             onClick = {
               backStack.navigateTo(
                 MpvHelpScreen(
-                  initialFilter = if (configType == ConfigEditorScreen.ConfigType.MPV_CONF) {
-                    app.gyrolet.mpvrx.ui.editor.HelpEntryKind.OPTION
-                  } else {
-                    app.gyrolet.mpvrx.ui.editor.HelpEntryKind.COMMAND
-                  },
+                  initialFilter =
+                    if (configType == ConfigEditorScreen.ConfigType.MPV_CONF) {
+                      app.gyrolet.mpvrx.ui.editor.HelpEntryKind.OPTION
+                    } else {
+                      app.gyrolet.mpvrx.ui.editor.HelpEntryKind.COMMAND
+                    },
                 ),
               )
             },

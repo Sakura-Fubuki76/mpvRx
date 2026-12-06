@@ -3,6 +3,7 @@ import com.android.build.api.instrumentation.ClassContext
 import com.android.build.api.instrumentation.ClassData
 import com.android.build.api.instrumentation.InstrumentationParameters
 import com.android.build.api.instrumentation.InstrumentationScope
+import com.android.build.api.variant.BuildConfigField
 import com.android.build.api.variant.FilterConfiguration
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.objectweb.asm.ClassVisitor
@@ -18,13 +19,21 @@ abstract class SmbRpcExceptionCompatibility : AsmClassVisitorFactory<Instrumenta
   override fun isInstrumentable(classData: ClassData): Boolean =
     classData.className.startsWith("com.rapid7.client.dcerpc.")
 
-  override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
-    ClassRemapper(nextClassVisitor, object : Remapper(Opcodes.ASM9) {
-      override fun map(internalName: String): String =
-        if (internalName == "java/rmi/UnmarshalException") {
-          "app/gyrolet/mpvrx/data/network/client/SmbRpcDecodeException"
-        } else internalName
-    })
+  override fun createClassVisitor(
+    classContext: ClassContext,
+    nextClassVisitor: ClassVisitor,
+  ): ClassVisitor =
+    ClassRemapper(
+      nextClassVisitor,
+      object : Remapper(Opcodes.ASM9) {
+        override fun map(internalName: String): String =
+          if (internalName == "java/rmi/UnmarshalException") {
+            "app/gyrolet/mpvrx/data/network/client/SmbRpcDecodeException"
+          } else {
+            internalName
+          }
+      },
+    )
 }
 
 val localProperties =
@@ -51,9 +60,19 @@ val sideloadDistributions = setOf("standard", "noVulkan", "fongmi")
 // AGP cannot build an app bundle while ABI splits produce multiple APKs (issuetracker 402800800).
 val isBundleBuild =
   gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
-val releaseVersionCode = 306
+val releaseVersionCode = 307
 val versionCodeBandSize = 10_000
 val stableVersionCode = releaseVersionCode * versionCodeBandSize + (versionCodeBandSize - 1)
+val ciUpdateBaseCode =
+  providers.gradleProperty("ciUpdateBaseCode").orNull?.let { value ->
+    val code = value.toIntOrNull()
+    require(code != null && code > stableVersionCode && code <= 209_999_999) { "Invalid CI update version code" }
+    code
+  }
+val ciStableVersion = providers.gradleProperty("ciStableVersion").orNull.orEmpty()
+require(ciUpdateBaseCode == null || ciStableVersion.matches(Regex("""\d+\.\d+\.\d+"""))) {
+  "CI builds require the current master version name"
+}
 
 plugins {
   alias(libs.plugins.android.application)
@@ -77,9 +96,10 @@ android {
   sourceSets.getByName("main").kotlin.srcDir(rootProject.file("third_party/anitomy/src/main/kotlin"))
   namespace = "app.gyrolet.mpvrx"
   compileSdk {
-    version = release(37) {
-      minorApiLevel = 2
-    }
+    version =
+      release(37) {
+        minorApiLevel = 2
+      }
   }
   ndkVersion = "27.3.13750724"
 
@@ -89,7 +109,7 @@ android {
     targetSdk = 36
     // Stable occupies the top of its version band.
     versionCode = stableVersionCode
-    versionName = "3.1.2"
+    versionName = "3.3.0"
 
     vectorDrawables {
       useSupportLibrary = true
@@ -287,6 +307,9 @@ android {
 
   @Suppress("UnstableApiUsage")
   androidResources {
+    // Android 11+ requires resources.arsc to be uncompressed and 4-byte aligned.
+    // AGP's APK packaging/zipalign pipeline aligns the stored entry automatically.
+    noCompress += "arsc"
     generateLocaleConfig = true
   }
 
@@ -328,6 +351,16 @@ androidComponents {
         variant.productFlavors.any { (dimension, flavor) ->
           dimension == "distribution" && flavor == "playstore"
         }
+    val isCiUpdate =
+      ciUpdateBaseCode != null &&
+        variant.buildType == "release" &&
+        variant.productFlavors.any { (dimension, flavor) ->
+          dimension == "distribution" && flavor in sideloadDistributions
+        }
+    checkNotNull(variant.buildConfigFields) { "The update channel needs BuildConfig fields" }.put(
+      "CI_STABLE_VERSION",
+      BuildConfigField("String", "\"${if (isCiUpdate) ciStableVersion else ""}\"", null),
+    )
 
     variant.outputs.forEach { output ->
       val abi =
@@ -340,22 +373,30 @@ androidComponents {
       }
 
       if (isPlayStoreRelease) {
-        output.versionCode.set(providers.provider {
-          check(runCommand("git rev-parse --is-shallow-repository") == "false") {
-            "Play Store release builds require full Git history (fetch-depth: 0)."
-          }
-          val commitCount = getCommitCount().toIntOrNull()
-          check(commitCount != null && commitCount > 0) {
-            "Cannot determine the Play Store version code without a Git commit count."
-          }
-          val playStoreVersionCode = stableVersionCode.toLong() * 10 + commitCount
-          check(playStoreVersionCode <= 2_100_000_000L) {
-            "Play Store version code exceeds Google Play's limit."
-          }
-          playStoreVersionCode.toInt()
-        })
+        output.versionCode.set(
+          providers.provider {
+            check(runCommand("git rev-parse --is-shallow-repository") == "false") {
+              "Play Store release builds require full Git history (fetch-depth: 0)."
+            }
+            val commitCount = getCommitCount().toIntOrNull()
+            check(commitCount != null && commitCount > 0) {
+              "Cannot determine the Play Store version code without a Git commit count."
+            }
+            val playStoreVersionCode = stableVersionCode.toLong() * 10 + commitCount
+            check(playStoreVersionCode <= 2_100_000_000L) {
+              "Play Store version code exceeds Google Play's limit."
+            }
+            playStoreVersionCode.toInt()
+          },
+        )
       } else {
-        output.versionCode.set((output.versionCode.orNull ?: stableVersionCode) * 10 + (abiCodes[abi] ?: 0))
+        val baseCode =
+          if (isCiUpdate) {
+            checkNotNull(ciUpdateBaseCode)
+          } else {
+            output.versionCode.orNull ?: stableVersionCode
+          }
+        output.versionCode.set(baseCode * 10 + (abiCodes[abi] ?: 0))
       }
     }
   }
@@ -378,6 +419,11 @@ composeCompiler {
 
 room {
   schemaDirectory("$projectDir/schemas")
+}
+
+ktlint {
+  // 1.8 is the first release that accepts Kotlin's unnamed `val _` for deliberately ignored results.
+  version.set(libs.versions.ktlintCli.get())
 }
 
 // Ship no ART profiles: AGP otherwise compiles the AndroidX libraries' own profiles into each release.
@@ -428,6 +474,7 @@ dependencies {
 
   implementation(libs.kotlinx.immutable.collections)
   implementation(libs.kotlinx.serialization.json)
+  implementation(libs.timber)
   implementation(libs.okhttp)
   implementation(libs.jsoup)
   implementation(libs.androidx.media3.common)
@@ -494,29 +541,31 @@ fun getCommitCount(): String = runCommand("git rev-list --count HEAD") ?: "0"
 
 fun getCommitSha(): String = runCommand("git rev-parse --short HEAD") ?: "unknown"
 
+// Run through providers.exec: Gradle rejects processes started directly during configuration.
 fun runCommand(command: String): String? =
   try {
-    val parts = command.split(' ')
-    val processBuilder = ProcessBuilder(parts).redirectErrorStream(true)
-    val environment = processBuilder.environment()
-    // Windows Gradle daemons may drop empty credential-helper reset values. Preserve
-    // those resets in the child environment rather than making GIT_CONFIG_COUNT invalid.
-    val gitConfigCount = environment["GIT_CONFIG_COUNT"]?.toIntOrNull() ?: 0
-    repeat(gitConfigCount.coerceAtLeast(0)) { index ->
-      val valueKey = "GIT_CONFIG_VALUE_$index"
-      if (!environment.containsKey(valueKey) && environment["GIT_CONFIG_KEY_$index"]?.endsWith(".helper") == true) {
-        environment[valueKey] = ""
+    val execution =
+      providers.exec {
+        commandLine(command.split(' '))
+        isIgnoreExitValue = true
+        // Windows Gradle daemons may drop empty credential-helper reset values. Preserve
+        // those resets in the child environment rather than making GIT_CONFIG_COUNT invalid.
+        val gitConfigCount = System.getenv("GIT_CONFIG_COUNT")?.toIntOrNull() ?: 0
+        repeat(gitConfigCount.coerceAtLeast(0)) { index ->
+          val valueKey = "GIT_CONFIG_VALUE_$index"
+          if (System.getenv(valueKey) == null && System.getenv("GIT_CONFIG_KEY_$index")?.endsWith(".helper") == true) {
+            environment(valueKey, "")
+          }
+        }
       }
-    }
-    val process = processBuilder.start()
-
-    val output =
-      process.inputStream
-        .bufferedReader()
-        .readText()
+    if (execution.result.get().exitValue == 0) {
+      execution.standardOutput.asText
+        .get()
         .trim()
-
-    if (process.waitFor() == 0) output.ifEmpty { null } else null
+        .ifEmpty { null }
+    } else {
+      null
+    }
   } catch (e: Exception) {
     null
   }

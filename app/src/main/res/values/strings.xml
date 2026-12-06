@@ -1,5 +1,6 @@
 <resources>
-
+  <string name="player_switch_to_audio">Switch to audio player</string>
+  <string name="player_switch_to_video">Switch to video player</string>
   <string name="app_icon_create_custom_shortcut">Add exact custom icon to home screen</string>
   <string name="home_critics_choice">Critics\' Choice</string>
   <string name="home_critics_choice_subtitle">Top-rated by community reviews</string>
@@ -396,6 +397,8 @@
   <string name="pref_audio">Audio</string>
   <string name="pref_audio_summary">Ambient mode, visualizer style, audio channels, pitch correction</string>
   <string name="pref_audio_orientation_title">Audio player orientation</string>
+  <string name="pref_audio_dual_pane_for_tablet_title">Dual-pane music player on tablets</string>
+  <string name="pref_audio_dual_pane_for_tablet_summary">Show the queue and lyrics in a side panel beside the music player.</string>
   <string name="pref_audio_pitch_correction_title">Enable audio pitch correction</string>
   <string name="pref_audio_pitch_correction_summary">Keep the original pitch when playback speed changes.</string>
   <string name="pref_audio_volume_normalization_title">Volume normalization</string>
@@ -632,6 +635,9 @@
   <string name="player_sheets_filters_sharpness">Sharpness</string>
   <string name="player_sheets_filters_warning">Some filters may not work on your current video driver</string>
   <string name="player_sheets_speed_make_default">Make default speed</string>
+  <string name="player_speed_decrease">Decrease playback speed</string>
+  <string name="player_speed_increase">Increase playback speed</string>
+  <string name="music_play_all">Play all</string>
   <string name="player_sheets_decoder_formatted" formatted="false">%s (%s)</string>
   <string name="numeric_chooser_value_too_big">Value too big</string>
   <string name="numeric_chooser_value_too_small">Value too small</string>
@@ -662,9 +668,13 @@
   <string name="timer_picker_enter_timer">Enter time</string>
   <string name="timer_title">Sleep timer</string>
   <string name="timer_remaining">%s remaining</string>
+  <string name="timer_one_hour_short">1 hr</string>
+  <string name="timer_custom">Custom</string>
+  <string name="timer_end_of_song">End of song</string>
+  <string name="timer_turn_off">Turn off timer</string>
   <string name="toast_sleep_timer_ended">Sleep timer ended</string>
   <string name="volume_slider_absolute_value" translatable="false">%d</string>
-  <string name="github_repo_url" translatable="false">https://github.com/Riteshp2001/mpvRx</string>
+  <string name="github_repo_url" translatable="false">https://github.com/Sakura-Fubuki76/mpvRx</string>
   <string name="swap_the_volume_and_brightness_slider">Swap volume and brightness slider</string>
   <string name="pref_player_display_reduce_player_animation">Reduce player animation</string>
   <!-- Animation settings -->
@@ -759,6 +769,9 @@
   <string name="notification_add_to_favorites">Add to Favorites</string>
   <string name="notification_saved_to_favorites">Saved to Favorites</string>
   <string name="notification_close">Close</string>
+  <string name="notification_repeat_off">Repeat off</string>
+  <string name="notification_repeat_all">Repeat all</string>
+  <string name="notification_repeat_one">Repeat one</string>
   <string name="notification_playback_progress">%1$s elapsed - %2$s remaining</string>
   <!-- Media Info Activity -->
   <string name="pref_player_use_precise_seeking">Use precise seeking</string>
@@ -853,7 +866,7 @@
   <string name="pref_section_animations">Animations</string>
   <string name="pref_anim_controls_style_title">Controls animation style</string>
   <string name="pref_anim_video_open_title">Video opening animation</string>
-  <string name="pref_anim_screen_nav_style_title">Screen transition style</string>
+  <string name="pref_anim_back_style_title">Back animation style</string>
   <string name="pref_anim_speed_title">Animation speed</string>
   <string name="pref_anim_speed_very_fast">Very fast (%.1f×)</string>
   <string name="pref_anim_speed_fast">Fast (%.1f×)</string>
@@ -1857,7 +1870,7 @@
   <string name="ui_pan_zoom">Pan &amp; Zoom</string>
   <string name="ui_decrease_zoom">Decrease zoom</string>
   <string name="ui_increase_zoom">Increase zoom</string>
-  <string name="ui_by_ritesh_pandit">By Ritesh Pandit</string>
+  <string name="ui_by_ritesh_pandit">By SakuraFubuki</string>
   <string name="ui_github">GitHub</string>
   <string name="ui_privacy_policy">Privacy policy</string>
   <string name="privacy_policy_url" translatable="false">https://mpvrx.vercel.app/docs/reference/privacy-and-permissions</string>
@@ -2550,6 +2563,8 @@
   <string name="wallpaper_save_failed">Could not save the wallpaper. Please choose the image again.</string>
   <string name="pref_haptic_feedback_title">Haptic feedback</string>
   <string name="pref_haptic_feedback_summary">Feedback for selections, dragging and adjustments. Follows system settings.</string>
+  <string name="pref_main_page_swipes_title">Swipe between pages</string>
+  <string name="pref_main_page_swipes_summary">Swipe between main pages like Home, Music and Profile. Turn off to switch pages only with the navigation buttons.</string>
   <string name="pref_nested_tab_swipes_title">Swipe between inner tabs</string>
   <string name="pref_nested_tab_swipes_summary">Swipe between sub-tabs in Music, Network and Recents.</string>
 
@@ -2599,6 +2614,10 @@
   <string name="pref_video_swipe_change">Change</string>
   <string name="pref_video_swipe_zone_width">Swipe zone width</string>
   <string name="pref_video_swipe_zone_percent">Swipe zone: %1$d%%</string>
+  <string name="pref_video_swipe_separate_audio">Separate audio and video actions</string>
+  <string name="pref_video_swipe_separate_audio_summary">Use different swipe actions for audio and video items</string>
+  <string name="pref_video_swipe_target_video">Video</string>
+  <string name="pref_video_swipe_target_audio">Audio</string>
   <string name="video_swipe_delete_title">Delete videos?</string>
   <string name="video_swipe_delete_message">Permanently delete \"%1$s\"? This cannot be undone.</string>
   <string name="video_swipe_delete_folder_message">Permanently delete %1$d videos in \"%2$s\" and its subfolders? Other files and folders will be kept. This cannot be undone.</string>
@@ -3090,7 +3109,7 @@
   <string name="pref_gesture_show_seekbar_horizontal_title">Show seekbar when controls are hidden</string>
   <string name="pref_gesture_show_seekbar_horizontal_summary">Show the seekbar during swipe seeking, even with controls hidden.</string>
   <string name="network_server_no_matches">No matching addresses. You can still type one.</string>
-  <string name="network_server_none_found">No advertised servers found. Check that both devices are on the same network, try again, or enter the address manually.</string>
+  <string name="network_server_none_found">No servers found. Check that both devices are on the same network, try again, or enter the address manually.</string>
   <string name="network_server_saved">Saved address</string>
   <string name="network_server_nearby">Nearby server</string>
   <string name="network_server_this_device">This device on the local network</string>
@@ -3099,7 +3118,7 @@
   <string name="network_server_scan">Find nearby servers</string>
   <string name="network_server_scanning">Looking for nearby servers…</string>
   <string name="network_server_scan_unavailable">Discovery is unavailable or incomplete. Choose a saved address or type one.</string>
-  <string name="network_server_discovery_hint">Finds advertised LAN servers. Device addresses are shortcuts; enter credentials below.</string>
+  <string name="network_server_discovery_hint">Finds SMB, FTP, SFTP, WebDAV and DLNA servers on your network. Device addresses are shortcuts; enter credentials below.</string>
   <string name="network_smb_share_folder">Share / folder (optional)</string>
   <string name="network_dlna_description_path">Device description path</string>
   <string name="network_dlna_description_hint">Find a nearby DLNA server, or enter its device description URL and path.</string>
@@ -3281,6 +3300,10 @@
   <string name="update_checking_download">Checking downloaded APK…</string>
   <string name="update_check_failed">Could not check for updates. Check your connection or try again later.</string>
   <string name="update_auto_install">Automatically download and install</string>
+  <string name="update_use_ci_builds">Nightly Update</string>
+  <string name="update_use_ci_builds_summary">Receive Nightly CI builds from each push to master. Tap Download in the notification to install. Nightly builds may contain bugs.</string>
+  <string name="update_beta_available">Nightly Update available</string>
+  <string name="update_ci_rollback_warning">This build restores older app code. Review the release notes and back up your settings before installing.</string>
   <string name="update_download_and_install">Download and install</string>
   <string name="update_background_downloading">Downloading app update…</string>
   <string name="update_installing">Installing update…</string>
@@ -3508,4 +3531,5 @@
   <string name="floating_lyrics_dismiss">Hide until mpvRx is reopened</string>
   <string name="floating_lyrics_turn_off">Turn off floating lyrics</string>
   <string name="floating_lyrics_never">Never</string>
+  <string name="toast_media_file_missing">This file no longer exists; the list will refresh.</string>
 </resources>

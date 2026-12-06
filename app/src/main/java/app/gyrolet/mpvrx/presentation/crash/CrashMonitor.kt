@@ -15,8 +15,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.provider.Settings
-import android.util.Log
 import androidx.annotation.RequiresApi
+import app.gyrolet.mpvrx.utils.logging.Log
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -46,7 +46,13 @@ internal object CrashMonitor {
   private const val SESSION_MARKER = "visible-session"
 
   private val startedActivities = AtomicInteger(0)
-  private val worker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "crash-monitor").apply { isDaemon = true } }
+  private val worker =
+    Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "crash-monitor").apply {
+        isDaemon =
+          true
+      }
+    }
   private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
   // Freed first when a crash is handled, so an OutOfMemoryError still has room to write its report.
@@ -121,14 +127,20 @@ internal object CrashMonitor {
     val appContext = context.applicationContext
     worker.execute {
       runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) recordExits(appContext) else recordUnexplainedExit(appContext)
+        if (Build.VERSION.SDK_INT >=
+          Build.VERSION_CODES.R
+        ) {
+          recordExits(appContext)
+        } else {
+          recordUnexplainedExit(appContext)
+        }
       }.onFailure { Log.w(TAG, "Could not read previous exits", it) }
     }
   }
 
   /** A crash this process has already reported must not also count as an unexplained death. */
   fun clearSessionMarker(context: Context) {
-    runCatching { sessionMarker(context).delete() }
+    val _ = runCatching { sessionMarker(context).delete() }
   }
 
   // Android 10 and older keep no exit history. This marker exists only while the app is on screen,
@@ -143,14 +155,15 @@ internal object CrashMonitor {
   ) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return
     worker.execute {
-      runCatching {
-        val marker = sessionMarker(context)
-        if (visible) {
-          marker.writeText("${Process.myPid()} ${bootCount(context)} ${System.currentTimeMillis()}")
-        } else {
-          marker.delete()
+      val _ =
+        runCatching {
+          val marker = sessionMarker(context)
+          if (visible) {
+            marker.writeText("${Process.myPid()} ${bootCount(context)} ${System.currentTimeMillis()}")
+          } else {
+            marker.delete()
+          }
         }
-      }
     }
   }
 
@@ -160,7 +173,12 @@ internal object CrashMonitor {
   )
 
   private fun previousVisibleSession(context: Context): VisibleSession? {
-    val parts = sessionMarker(context).takeIf(File::isFile)?.readText()?.trim()?.split(' ') ?: return null
+    val parts =
+      sessionMarker(context)
+        .takeIf(File::isFile)
+        ?.readText()
+        ?.trim()
+        ?.split(' ') ?: return null
     val processId = parts.getOrNull(0)?.toIntOrNull() ?: return null
     val boot = parts.getOrNull(1)?.toIntOrNull()
     if (processId == Process.myPid() || boot == null || boot != bootCount(context)) return null
@@ -178,7 +196,12 @@ internal object CrashMonitor {
       buildString {
         appendLine("=== Closed unexpectedly while in use ===")
         if (session.visibleSince > 0L) {
-          appendLine("On screen since: ${SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.ROOT).format(Date(session.visibleSince))}")
+          appendLine(
+            "On screen since: ${SimpleDateFormat(
+              "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+              Locale.ROOT,
+            ).format(Date(session.visibleSince))}",
+          )
         }
         appendLine("Process: ${context.packageName} (pid ${session.processId})")
         appendLine()
@@ -186,8 +209,9 @@ internal object CrashMonitor {
           "The app stopped while it was on screen, without a Java exception. Android " +
             "${Build.VERSION.RELEASE} keeps no exit reason, but this is almost always a native crash " +
             "(video decoder, renderer or libmpv) or the app being closed because it stopped responding. " +
-            "Logs from that session follow if Android still has them.",
+            "The app's own log of that session follows, then Android's logs if it still has them.",
         )
+        appendPreviousSessionLog(context, session.processId)
       }
     CrashReportStore.captureExits(
       context = context,
@@ -195,6 +219,17 @@ internal object CrashMonitor {
       details = details,
       processId = session.processId,
     )
+  }
+
+  /** The log file of the previous session, when it was process [processId]; it survives native crashes. */
+  private fun StringBuilder.appendPreviousSessionLog(
+    context: Context,
+    processId: Int,
+  ) {
+    val log = AppLogFile.previousSessionLog(context, processId, CrashReportStore.MAX_APP_LOG_BYTES) ?: return
+    appendLine()
+    appendLine("=== App log of that session ===")
+    appendLine(log)
   }
 
   /** Opens the recovery screen for a crash the user has not seen yet. */
@@ -244,7 +279,9 @@ internal object CrashMonitor {
       buildString {
         abnormal.forEach { exit ->
           appendLine("=== ${reasonName(exit.reason)} in a previous session ===")
-          appendLine("Time: ${SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.ROOT).format(Date(exit.timestamp))}")
+          appendLine(
+            "Time: ${SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.ROOT).format(Date(exit.timestamp))}",
+          )
           appendLine("Process: ${exit.processName} (pid ${exit.pid})")
           appendLine("Importance: ${exit.importance}")
           appendLine("Status: ${exit.status}")
@@ -254,6 +291,8 @@ internal object CrashMonitor {
             appendLine()
             appendLine(trace)
           }
+          // A Java crash report already holds the app log, taken by the exception handler.
+          if (exit.reason != ApplicationExitInfo.REASON_CRASH) appendPreviousSessionLog(context, exit.pid)
           appendLine()
         }
       }
@@ -273,8 +312,10 @@ internal object CrashMonitor {
       ApplicationExitInfo.REASON_CRASH_NATIVE,
       ApplicationExitInfo.REASON_ANR,
       ApplicationExitInfo.REASON_INITIALIZATION_FAILURE,
-      ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
       -> true
+      // Cached-process kills for background resource limits do not reflect a user-facing crash.
+      ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+      -> exit.importance < ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
       // Low memory or signal kills only matter when the user was looking at the app.
       ApplicationExitInfo.REASON_LOW_MEMORY,
       ApplicationExitInfo.REASON_SIGNALED,
@@ -320,6 +361,7 @@ internal object CrashMonitor {
   private fun readableText(bytes: ByteArray): String =
     buildString {
       val run = StringBuilder()
+
       fun flush() {
         if (run.length >= 4) appendLine(run)
         run.setLength(0)

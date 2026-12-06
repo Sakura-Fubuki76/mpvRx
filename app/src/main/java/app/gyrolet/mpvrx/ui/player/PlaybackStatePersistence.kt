@@ -40,6 +40,7 @@ internal data class PlaybackStateSnapshot(
   val isPositionRestorePending: Boolean = false,
   /** A live stream's position is a moment in a broadcast that will be gone on the next visit. */
   val isLive: Boolean = false,
+  val isAudio: Boolean = false,
 )
 
 internal object PlaybackStatePersistence {
@@ -93,13 +94,14 @@ internal object PlaybackStatePersistence {
       manualAudioId = manualAudioId,
       externalAudio = snapshot.externalAudio.ifBlank { oldState?.externalAudio.orEmpty() },
       hasBeenWatched =
-        isWatched(
-          oldState = oldState,
-          currentPosition = snapshot.currentPosition,
-          lastPosition = lastPosition,
-          duration = duration,
-          watchedThreshold = watchedThreshold,
-        ),
+        !snapshot.isAudio &&
+          isWatched(
+            oldState = oldState,
+            currentPosition = snapshot.currentPosition,
+            lastPosition = lastPosition,
+            duration = duration,
+            watchedThreshold = watchedThreshold,
+          ),
     )
   }
 

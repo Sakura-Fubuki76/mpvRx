@@ -23,7 +23,7 @@ internal fun shouldRunFilesystemVideoCheck(
 internal fun shouldIncludePrimaryStorageInFilesystemFolderScan(
   options: MediaScanOptions,
   forceFileSystemCheck: Boolean,
-): Boolean = forceFileSystemCheck || options.includeNoMediaFolders
+): Boolean = forceFileSystemCheck || options.includeNoMediaFolders || options.includeDotFolders
 
 internal fun getPrimaryStorageSupplementalScanRoots(primaryStorageRoot: File): List<File> {
   val normalizedRoot = normalizeStoragePath(primaryStorageRoot.absolutePath) ?: return emptyList()
@@ -47,7 +47,10 @@ internal fun isAndroidDataAccessiblePath(file: File?): Boolean {
     runCatching { storagePathKey(file?.absolutePath) }.getOrNull()
       ?: return false
 
-  return normalizedPath.endsWith("/android") || normalizedPath.contains("/android/data")
+  // Whole path segments only: Android/Database is not Android/data.
+  return normalizedPath.endsWith("/android") ||
+    normalizedPath.endsWith("/android/data") ||
+    normalizedPath.contains("/android/data/")
 }
 
 /**
@@ -85,7 +88,10 @@ internal fun mediaPathKey(path: String?): String? {
 }
 
 /** A volume root, its aliases, and paths outside mounted volumes lead back to storage selection. */
-internal fun storagePickerParentPath(path: String?, storageRoots: Collection<String>): String? {
+internal fun storagePickerParentPath(
+  path: String?,
+  storageRoots: Collection<String>,
+): String? {
   val pathKey = mediaPathKey(path) ?: return null
   val rootKeys = storageRoots.mapNotNull(::mediaPathKey)
   if (rootKeys.none { root -> pathKey != root && isMediaPathInFolder(pathKey, root) }) return null
@@ -94,25 +100,67 @@ internal fun storagePickerParentPath(path: String?, storageRoots: Collection<Str
   return parent.takeIf { rootKeys.any { root -> isMediaPathInFolder(parentKey, root) } }
 }
 
-internal fun isMediaPathInFolder(path: String, folderPath: String): Boolean {
-  if (!path.startsWith("content://") || !folderPath.startsWith("content://")) {
-    return path.equals(folderPath, ignoreCase = true) ||
-      path.startsWith(if (folderPath.endsWith("/")) folderPath else "$folderPath/", ignoreCase = true)
+internal fun isMediaPathInFolder(
+  path: String,
+  folderPath: String,
+): Boolean {
+  val itemIsDocument = path.startsWith("content://")
+  val folderIsDocument = folderPath.startsWith("content://")
+  if (!itemIsDocument && !folderIsDocument) return isLocalPathInFolder(path, folderPath)
+  if (itemIsDocument != folderIsDocument) {
+    // A Play Store folder grant and a filesystem path can name the same directory, e.g. a
+    // whitelisted Movies and a granted Movies/.Private, or a granted folder blacklisted in Tree.
+    val localItem = if (itemIsDocument) documentLocalPath(path) else path
+    val localFolder = if (folderIsDocument) documentLocalPath(folderPath) else folderPath
+    return localItem != null && localFolder != null && isLocalPathInFolder(localItem, localFolder)
   }
+  if (isDocumentInFolder(path, folderPath)) return true
+  // The same directory reached through a parent grant and through a child grant.
+  val localItem = documentLocalPath(path) ?: return false
+  val localFolder = documentLocalPath(folderPath) ?: return false
+  return isLocalPathInFolder(localItem, localFolder)
+}
+
+internal fun isLocalPathInFolder(
+  path: String,
+  folderPath: String,
+): Boolean =
+  path.equals(folderPath, ignoreCase = true) ||
+    path.startsWith(if (folderPath.endsWith("/")) folderPath else "$folderPath/", ignoreCase = true)
+
+/** The real path behind an external-storage document or tree URI, or null for other providers. */
+internal fun documentLocalPath(uri: String): String? =
+  runCatching {
+    app.gyrolet.mpvrx.utils.media.ScopedHiddenFolderScanner
+      .localPathOf(Uri.parse(uri))
+  }.getOrNull()
+
+private fun isDocumentInFolder(
+  path: String,
+  folderPath: String,
+): Boolean {
   val item = Uri.parse(path)
   val folder = Uri.parse(folderPath)
   if (item.authority != folder.authority) return false
   if (item == folder) return true
   if (!DocumentsContract.isTreeUri(item) || !DocumentsContract.isTreeUri(folder)) return false
-  if (app.gyrolet.mpvrx.utils.media.ScopedHiddenFolderScanner.isIndexedDescendant(path, folderPath)) return true
+  if (app.gyrolet.mpvrx.utils.media.ScopedHiddenFolderScanner
+      .isIndexedDescendant(path, folderPath)
+  ) {
+    return true
+  }
   val folderSegments = folder.pathSegments
   val itemSegments = item.pathSegments
   if (folderSegments.size == 2) {
     return DocumentsContract.getTreeDocumentId(item) == DocumentsContract.getTreeDocumentId(folder)
   }
-  if (folderSegments.size != 4 || folderSegments[2] != "document" ||
-    itemSegments.size != 4 || itemSegments[2] != "document"
-  ) return false
+  if (folderSegments.size != 4 ||
+    folderSegments[2] != "document" ||
+    itemSegments.size != 4 ||
+    itemSegments[2] != "document"
+  ) {
+    return false
+  }
   val folderId = DocumentsContract.getDocumentId(folder)
   val itemId = DocumentsContract.getDocumentId(item)
   if (itemId == folderId) return true
@@ -158,8 +206,7 @@ private val INTERNAL_STORAGE_PATH_KEYS =
     "/storage/emulated/legacy",
   )
 
-internal fun isInternalStoragePath(path: String?): Boolean =
-  storagePathKey(path) in INTERNAL_STORAGE_PATH_KEYS
+internal fun isInternalStoragePath(path: String?): Boolean = storagePathKey(path) in INTERNAL_STORAGE_PATH_KEYS
 
 internal fun leafStorageName(path: String?): String {
   val normalized = normalizeStoragePath(path) ?: return ""
