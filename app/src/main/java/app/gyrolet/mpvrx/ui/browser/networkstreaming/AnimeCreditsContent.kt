@@ -30,11 +30,25 @@ import app.gyrolet.mpvrx.presentation.components.RemoteImage
 import app.gyrolet.mpvrx.ui.utils.LocalBackStack
 import app.gyrolet.mpvrx.ui.utils.navigateTo
 
+private fun characterRoleOrder(role: String): Int {
+  val normalized = role.trim().lowercase(java.util.Locale.ROOT)
+  return when {
+    normalized.contains("主角") || normalized == "main" -> 0
+    normalized.contains("配角") || normalized == "supporting" -> 1
+    normalized.contains("客串") || normalized == "guest" -> 2
+    normalized.contains("闲角") || normalized.contains("閒角") || normalized == "extra" || normalized == "background" -> 3
+    else -> 4
+  }
+}
+
 @Composable
 internal fun AnimeCreditsContent(subject: AnimeSubject) {
   val backstack = LocalBackStack.current
-  val voices = remember(subject.cast) {
-    subject.cast.flatMap { character -> character.actors.map { it to character.name } }
+  val sortedCast = remember(subject.cast) {
+    subject.cast.sortedBy { characterRoleOrder(it.role) }
+  }
+  val voices = remember(sortedCast) {
+    sortedCast.flatMap { character -> character.actors.map { it to character.name } }
       .groupBy { it.first.id }.values.map { rows ->
         rows.first().first.copy(role = rows.map { it.second }.distinct().joinToString(" · "))
       }
@@ -61,9 +75,9 @@ internal fun AnimeCreditsContent(subject: AnimeSubject) {
         }
       }
     }
-    if (subject.cast.isNotEmpty()) {
+    if (sortedCast.isNotEmpty()) {
       CreditSection(title = stringResource(R.string.anime_characters)) {
-        items(subject.cast, key = { it.id }) { character ->
+        items(sortedCast, key = { it.id }) { character ->
           CreditItem(
             name = character.name,
             role = character.role,
