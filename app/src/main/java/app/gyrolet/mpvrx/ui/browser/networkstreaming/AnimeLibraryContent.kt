@@ -35,7 +35,6 @@ import app.gyrolet.mpvrx.domain.cloud.*
 import app.gyrolet.mpvrx.domain.network.*
 import app.gyrolet.mpvrx.repository.*
 import app.gyrolet.mpvrx.presentation.components.RemoteImage
-import app.gyrolet.mpvrx.ui.browser.cards.NetworkVideoCard
 import app.gyrolet.mpvrx.ui.browser.components.ExpressiveScrollBar
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
@@ -103,6 +102,8 @@ internal fun AnimeLibraryContent(
   val groups = remember(libraryGroups) { libraryGroups.mapValues { it.value.files } }
   val cloudMetadata = koinInject<app.gyrolet.mpvrx.repository.CloudMetadataRepository>()
   val showVideoThumbnails by fields.showVideoThumbnails.collectAsState()
+  val showEpisodeDuration by fields.showDurationField.collectAsState()
+  val watchedThreshold by preferences.watchedThreshold.collectAsState()
   val detailFiles = libraryGroups.values.firstOrNull { it.key == detailKey || detailKey in it.sourceKeys }?.files.orEmpty()
   val detailVersions = remember(detailFiles) { detailFiles.map { Triple(it.path, it.size, it.lastModified) } }
   LaunchedEffect(connection.id, detailKey, detailVersions, showVideoThumbnails) {
@@ -452,31 +453,70 @@ internal fun AnimeLibraryContent(
               }
             }
           }
-          Text(stringResource(R.string.anime_episodes), Modifier.padding(24.dp, 12.dp), style = MaterialTheme.typography.titleLarge)
         }
         val directory = libraryGroups[path]?.directory ?: currentPath
         val sections = files.groupBy { animeSectionPath(directory, it) }.toSortedMap()
+        val seriesTitles = listOfNotNull(subject?.title, subject?.name, subject?.chineseName, libraryGroups[path]?.query)
+          .filter { it.isNotBlank() }
+          .distinct()
         sections.forEach { (section, sectionFiles) ->
           item(key = "section:$section") {
-            Text(if (section.isEmpty()) stringResource(R.string.anime_regular_episodes) else section.replace("/", " / "),
-              Modifier.padding(24.dp, 12.dp), style = MaterialTheme.typography.titleMedium)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = if (section.isEmpty()) stringResource(R.string.anime_regular_episodes) else section.replace("/", " / "),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = sectionFiles.size.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f),
+              )
+            }
           }
           // Episodes scroll sideways: a long series is swiped through in one strip instead of
           // pushing everything below it down the page.
           item(key = "section-row:$section") {
-            LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp),
-              horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            LazyRow(
+              modifier = Modifier.fillMaxWidth(),
+              contentPadding = PaddingValues(horizontal = 24.dp),
+              horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
               items(sectionFiles, key = { it.path }) { file ->
                 val parsed = remember(file.name) { parseAnimeFilename(file.name) }
                 val offset = libraryGroups[path]?.episodeOffsets?.get(file.path) ?: binding?.episodeOffset ?: 0
-                val episode = subject?.let { animeMappedEpisode(it, file.name, offset, section.isEmpty() || file.path in libraryGroups[path]?.regularPaths.orEmpty()) }
+                val isRegular = section.isEmpty() || file.path in libraryGroups[path]?.regularPaths.orEmpty()
+                val episode = subject?.let { animeMappedEpisode(it, file.name, offset, isRegular) }
                 val number = episode?.number ?: parsed.episode?.minus(offset)
-                val episodeTitle = episode?.title?.takeIf { it.isNotBlank() } ?: subject?.takeIf { episode != null && it.episodes.count { row -> row.type == episode.type } == 1 }?.title
-                val episodeLabel = number?.let { if (it % 1.0 == 0.0) it.toInt().toString().padStart(2, '0') else it.toString() }
-                NetworkVideoCard(file, connection, modifier = Modifier.width(160.dp), isGridMode = true,
-                  episodeTile = true, titleOverride = episodeTitle,
-                  episodeLabel = episodeLabel.takeIf { episode != null || section.isEmpty() },
-                  onClick = { onPlay(file, sectionFiles) })
+                val formattedNumber = number?.let {
+                  if (it % 1.0 == 0.0) it.toInt().toString().padStart(2, '0') else it.toString()
+                }
+                val episodeTag = formattedNumber?.takeIf { episode != null || section.isEmpty() }?.let { num ->
+                  if (section.isEmpty() && !parsed.special) "EP $num" else "SP $num"
+                }
+                val mappedTitle = episode?.title?.takeIf { it.isNotBlank() }
+                  ?: subject?.takeIf { episode != null && it.episodes.count { row -> row.type == episode.type } == 1 }?.title
+                val displayTitle = mappedTitle ?: remember(file.name, seriesTitles) {
+                  cleanAnimeSpecialTitle(file.name, seriesTitles)
+                }
+                val playbackEntry = playback[app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(connection.id, file.path)]
+                AnimeEpisodeCard(
+                  file = file,
+                  connection = connection,
+                  displayTitle = displayTitle,
+                  episodeTag = episodeTag,
+                  playback = playbackEntry,
+                  showThumbnail = showVideoThumbnails,
+                  showDuration = showEpisodeDuration,
+                  watchedThreshold = watchedThreshold,
+                  onClick = { onPlay(file, sectionFiles) },
+                )
               }
             }
           }
