@@ -26,18 +26,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
@@ -59,6 +63,31 @@ private enum class AnimeLibraryFilter {
   UNWATCHED,
   TOP_RATED,
 }
+
+private fun Modifier.softCardShadow(
+  shape: Shape,
+  isDark: Boolean,
+  radius: Dp,
+  yOffset: Dp,
+  diffusedAlpha: Float,
+  contactAlpha: Float = diffusedAlpha * 0.55f,
+): Modifier = this
+  .dropShadow(
+    shape = shape,
+    shadow = Shadow(
+      radius = radius,
+      color = Color.Black.copy(alpha = if (isDark) (diffusedAlpha * 2.2f).coerceAtMost(0.45f) else diffusedAlpha),
+      offset = DpOffset(0.dp, yOffset),
+    ),
+  )
+  .dropShadow(
+    shape = shape,
+    shadow = Shadow(
+      radius = 3.dp,
+      color = Color.Black.copy(alpha = if (isDark) (contactAlpha * 2f).coerceAtMost(0.28f) else contactAlpha),
+      offset = DpOffset(0.dp, 1.dp),
+    ),
+  )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -254,6 +283,7 @@ internal fun AnimeLibraryContent(
     else listOf("") + base
   }
   val ratingGold = Color(0xFFFFCA28)
+  val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
   LazyVerticalGrid(state = retainedGridState, columns = GridCells.Adaptive(145.dp), modifier = Modifier.fillMaxSize(),
     contentPadding = PaddingValues(16.dp, topContentPadding + 8.dp, 16.dp, bottomContentPadding + 96.dp),
     horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
@@ -270,11 +300,12 @@ internal fun AnimeLibraryContent(
           val featuredTitle = featuredSubject?.title ?: libraryGroups[featured.key]?.query.orEmpty()
           onOpenDetails(featured.key, libraryGroups.getValue(featured.key).directory, featuredTitle)
         },
-        modifier = Modifier.shadow(
-          elevation = 10.dp,
+        modifier = Modifier.softCardShadow(
           shape = heroShape,
-          ambientColor = Color.Black.copy(alpha = 0.16f),
-          spotColor = Color.Black.copy(alpha = 0.22f),
+          isDark = isDarkSurface,
+          radius = 18.dp,
+          yOffset = 6.dp,
+          diffusedAlpha = 0.16f,
         ),
         shape = heroShape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -388,11 +419,19 @@ internal fun AnimeLibraryContent(
                   }
                 }
                 if (recommendationPool.size > 1) {
+                  val shuffleShape = RoundedCornerShape(50)
                   Surface(
                     onClick = shufflePick,
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                    shadowElevation = 2.dp,
+                    modifier = Modifier.dropShadow(
+                      shape = shuffleShape,
+                      shadow = Shadow(
+                        radius = 6.dp,
+                        color = Color.Black.copy(alpha = if (isDarkSurface) 0.26f else 0.10f),
+                        offset = DpOffset(0.dp, 2.dp),
+                      ),
+                    ),
+                    shape = shuffleShape,
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
                   ) {
                     Row(
                       modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
@@ -417,11 +456,12 @@ internal fun AnimeLibraryContent(
               if (showPoster && coverUrl.isNotBlank()) {
                 val heroPosterShape = RoundedCornerShape(16.dp)
                 Surface(
-                  modifier = Modifier.shadow(
-                    elevation = 10.dp,
+                  modifier = Modifier.softCardShadow(
                     shape = heroPosterShape,
-                    ambientColor = Color.Black.copy(alpha = 0.20f),
-                    spotColor = Color.Black.copy(alpha = 0.28f),
+                    isDark = isDarkSurface,
+                    radius = 14.dp,
+                    yOffset = 5.dp,
+                    diffusedAlpha = 0.24f,
                   ),
                   shape = heroPosterShape,
                 ) {
@@ -498,11 +538,12 @@ internal fun AnimeLibraryContent(
       Column(horizontalAlignment = if (centerTitles) Alignment.CenterHorizontally else Alignment.Start) {
         Card(
           onClick = { onOpenDetails(path, libraryGroups.getValue(path).directory, subject?.title ?: fallback) },
-          modifier = Modifier.shadow(
-            elevation = 6.dp,
+          modifier = Modifier.softCardShadow(
             shape = posterShape,
-            ambientColor = Color.Black.copy(alpha = 0.16f),
-            spotColor = Color.Black.copy(alpha = 0.24f),
+            isDark = isDarkSurface,
+            radius = 12.dp,
+            yOffset = 4.dp,
+            diffusedAlpha = 0.15f,
           ),
           shape = posterShape,
         ) {
@@ -656,6 +697,7 @@ internal fun AnimeLibraryContent(
     var summaryExpanded by remember(path) { mutableStateOf(false) }
     var summaryOverflow by remember(path, subject?.summary) { mutableStateOf(false) }
     val ratingGold = Color(0xFFFFCA28)
+  val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
       LazyColumn(
         state = resolvedDetailListState,
