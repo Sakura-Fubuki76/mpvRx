@@ -12,6 +12,7 @@ class OpenListWebDavClientTest {
   private fun connection(id: Long) = NetworkConnection(id, "storage", NetworkProtocol.WEBDAV, "example.test", 80, path = "/prefix/dav/mount")
   private class Fake(private val available: Boolean, private val size: Long = 100L) : NetworkClient {
     var failedDirectory: String? = null
+    var timeoutDirectory: String? = null
     var lists = 0
     var streams = 0
     var sizes = 0
@@ -24,6 +25,7 @@ class OpenListWebDavClientTest {
     override fun isConnected() = true
     override suspend fun listFiles(path: String): Result<List<NetworkFile>> {
       lists++
+      if (path == timeoutDirectory) return Result.failure(java.net.SocketTimeoutException("timed out"))
       return if (available && path != failedDirectory) Result.success(listOf(NetworkFile("video.mp4", "$path/video.mp4", 100, false))) else Result.failure(IllegalStateException("No API"))
     }
     override suspend fun getFileStream(path: String, offset: Long): Result<InputStream> {
@@ -87,5 +89,16 @@ class OpenListWebDavClientTest {
     assertEquals(1, api.sizes); assertEquals(0, dav.sizes)
     assertEquals(1, api.streams); assertEquals(0, dav.streams)
     assertEquals(3, api.lists)
+  }
+
+  @Test fun timeoutOnIdentifiedOpenListDoesNotFallBackToDav() = runBlocking {
+    val dav = Fake(true); val api = Fake(true)
+    val client = OpenListWebDavClient(connection(79), dav, api)
+    client.listFiles("/").getOrThrow()
+    api.timeoutDirectory = "/slow"
+    val result = client.listFiles("/slow")
+    assertTrue(result.isFailure)
+    assertTrue(result.exceptionOrNull() is java.net.SocketTimeoutException)
+    assertEquals(0, dav.lists)
   }
 }

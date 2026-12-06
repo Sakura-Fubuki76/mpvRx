@@ -3,7 +3,12 @@ package app.gyrolet.mpvrx.domain.cloud
 import app.gyrolet.mpvrx.data.network.client.OpenListClient
 import app.gyrolet.mpvrx.domain.network.NetworkConnection
 import app.gyrolet.mpvrx.domain.network.NetworkProtocol
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -107,6 +112,32 @@ class OpenListClientTest {
     }.build())
     assertEquals("image", client.getThumbnailBytes("/video.mp4").getOrThrow()!!.toString(Charsets.UTF_8))
     assertEquals(2, resolves)
+  }
+
+  @Test fun cancellingListFilesCancelsUnderlyingHttpCall() = runBlocking {
+    val entered = CompletableDeferred<Unit>()
+    val cancelled = AtomicBoolean(false)
+    val http = OkHttpClient.Builder().addInterceptor { chain ->
+      val call = chain.call()
+      entered.complete(Unit)
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+      while (!call.isCanceled() && System.nanoTime() < deadline) {
+        try {
+          Thread.sleep(10)
+        } catch (_: InterruptedException) {
+          // Blocking sockets ignore thread interrupts; only OkHttp Call.cancel() aborts them.
+        }
+      }
+      cancelled.set(call.isCanceled())
+      throw java.io.IOException("Canceled")
+    }.build()
+    val client = OpenListClient(connection.copy(isAnonymous = true), http)
+    val job = async { client.listFiles("/") }
+    withTimeout(3_000) { entered.await() }
+    job.cancel()
+    withTimeout(3_000) { job.join() }
+    assertTrue(job.isCancelled)
+    assertTrue(cancelled.get())
   }
 
 }

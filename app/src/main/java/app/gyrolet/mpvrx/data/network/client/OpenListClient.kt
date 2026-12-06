@@ -9,18 +9,25 @@ import java.io.FilterInputStream
 import java.io.InputStream
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 
 /** OpenList API addresses stay private to the client; playback and subtitles use the existing proxy. */
 class OpenListClient(
@@ -28,6 +35,7 @@ class OpenListClient(
   private val http: OkHttpClient = SharedHttpClient.derive { callTimeout(0, TimeUnit.SECONDS) },
   private val tokenStore: OpenListTokenStore? = null,
   private val apiPrefix: String = "",
+  private val apiHttp: OkHttpClient = http.newBuilder().callTimeout(45, TimeUnit.SECONDS).build(),
 ) : NetworkClient {
   private val json = Json { ignoreUnknownKeys = true }
   private val loginMutex = Mutex()
@@ -119,7 +127,7 @@ class OpenListClient(
       if (url.host == origin.host && url.port == origin.port && url.scheme == origin.scheme) {
         authorization()?.let { request.header("Authorization", it) }
       }
-      val response = withContext(Dispatchers.IO) { runInterruptible { http.newCall(request.build()).execute() } }
+      val response = openCancellable(apiHttp, request.build())
       response.use {
         if (it.code in setOf(401, 403) && attempt == 0) return@use
         if (!it.isSuccessful) return@result null
@@ -152,7 +160,7 @@ class OpenListClient(
         if (!name.equals("Host", true) && !name.equals("Range", true)) request.header(name, value.jsonPrimitive.content)
       }
       if (offset > 0) request.header("Range", "bytes=$offset-")
-      val response = withContext(Dispatchers.IO) { runInterruptible { http.newCall(request.build()).execute() } }
+      val response = openCancellable(http, request.build())
       if (response.code in setOf(401, 403) && attempt == 0) { response.close(); return@repeat }
       if (!response.isSuccessful) { response.close(); error("OpenList stream HTTP ${response.code}") }
       if (offset > 0 && (response.code != 206 || response.header("Content-Range")?.substringAfter("bytes ")?.substringBefore('-')?.toLongOrNull() != offset)) {
@@ -203,20 +211,54 @@ class OpenListClient(
   }
 
   private data class ApiResponse(val code: Int, val data: JsonObject?)
-  private suspend fun execute(endpoint: String, body: JsonObject, auth: String?): ApiResponse = withContext(Dispatchers.IO) {
-    runInterruptible {
+
+  private suspend fun openCancellable(client: OkHttpClient, request: Request): Response =
+    suspendCancellableCoroutine { continuation ->
+      val call = client.newCall(request)
+      continuation.invokeOnCancellation { call.cancel() }
+      call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+          if (continuation.isActive) continuation.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+          if (!continuation.isActive) {
+            response.close()
+            return
+          }
+          continuation.resume(response) { _, value, _ -> value.close() }
+        }
+      })
+    }
+
+  private suspend fun execute(endpoint: String, body: JsonObject, auth: String?): ApiResponse =
+    suspendCancellableCoroutine { continuation ->
       val request = Request.Builder().url(origin.newBuilder().addPathSegments("api/$endpoint").build())
         .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
       auth?.let { request.header("Authorization", it) }
-      http.newCall(request.build()).execute().use { response ->
-        if (!response.isSuccessful) return@runInterruptible ApiResponse(response.code, null)
-        val bytes = response.body.byteStream().readNBytes(8 * 1024 * 1024 + 1)
-        check(bytes.size <= 8 * 1024 * 1024) { "OpenList API response too large" }
-        val obj = json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
-        ApiResponse(obj.long("code").toInt(), obj["data"] as? JsonObject)
-      }
+      val call = apiHttp.newCall(request.build())
+      continuation.invokeOnCancellation { call.cancel() }
+      call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+          if (continuation.isActive) continuation.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: Response) {
+          try {
+            val parsed = response.use { res ->
+              if (!res.isSuccessful) return@use ApiResponse(res.code, null)
+              val bytes = res.body.byteStream().readNBytes(8 * 1024 * 1024 + 1)
+              check(bytes.size <= 8 * 1024 * 1024) { "OpenList API response too large" }
+              val obj = json.parseToJsonElement(bytes.toString(Charsets.UTF_8)).jsonObject
+              ApiResponse(obj.long("code").toInt(), obj["data"] as? JsonObject)
+            }
+            if (continuation.isActive) continuation.resume(parsed)
+          } catch (error: Exception) {
+            if (continuation.isActive) continuation.resumeWithException(error)
+          }
+        }
+      })
     }
-  }
 
   private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
   private fun JsonObject.long(key: String) = (get(key) as? JsonPrimitive)?.longOrNull ?: 0L

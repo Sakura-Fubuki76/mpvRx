@@ -4,6 +4,9 @@ import app.gyrolet.mpvrx.domain.network.NetworkConnection
 import app.gyrolet.mpvrx.domain.network.NetworkPath
 import app.gyrolet.mpvrx.domain.network.NetworkProtocol
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** OpenList is a capability of a WebDAV storage, not a separate user-facing protocol. */
 class OpenListWebDavClient(
@@ -35,16 +38,23 @@ class OpenListWebDavClient(
     return listFiles(path, false)
   }
   override suspend fun listFiles(path: String, forceRefresh: Boolean): Result<List<app.gyrolet.mpvrx.domain.network.NetworkFile>> {
-    if (supported() != false) {
+    val knownSupported = supported()
+    if (knownSupported != false) {
       val result = api.listFiles(path, forceRefresh)
       if (capabilities.size > 128) capabilities.clear()
       // A missing/temporarily unavailable child is not evidence that a previously identified
       // OpenList server lost its API. Whole-tree refreshes encounter these independently.
-      val apiSupported = result.isSuccess || supported() == true
+      val apiSupported = result.isSuccess || knownSupported == true
       capabilities[connection.id] = Capability(connection.copy(lastConnected = 0, name = "", autoConnect = false).hashCode(), apiSupported, System.currentTimeMillis())
       app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("openlist.list", connection.id, path, "success=${result.isSuccess} items=${result.getOrNull()?.size ?: 0}")
       if (result.isSuccess) return result
+      val error = result.exceptionOrNull()
+      if (error is CancellationException) throw error
+      // On an already-identified OpenList server, a timeout reflects upstream slowness or rate
+      // limiting; falling back to /dav hits the same backend with a second blocking request.
+      if (knownSupported == true && error is java.io.InterruptedIOException) return result
     }
+    currentCoroutineContext().ensureActive()
     app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("dav.list.fallback", connection.id, path)
     return dav.listFiles(path)
   }
