@@ -322,7 +322,7 @@ data class AnimeDetailsScreen(
 }
 
 @Composable
-private fun ProgressiveDetailsTopBackdrop(
+internal fun ProgressiveDetailsTopBackdrop(
   state: HazeState,
   surfaceColor: Color,
   modifier: Modifier = Modifier,

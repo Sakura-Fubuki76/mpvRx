@@ -10,6 +10,8 @@
 package app.gyrolet.mpvrx.ui.browser.networkstreaming
 
 import app.gyrolet.mpvrx.ui.utils.NavigationBackHandler as BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -38,10 +40,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,11 +54,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -93,6 +100,9 @@ import app.gyrolet.mpvrx.ui.browser.components.NetworkMediaType
 import app.gyrolet.mpvrx.ui.browser.components.fastScrollGlyph
 import app.gyrolet.mpvrx.ui.browser.dialogs.AddToPlaylistDialog
 import app.gyrolet.mpvrx.ui.browser.dialogs.NetworkSortDialog
+import app.gyrolet.mpvrx.ui.theme.onWallpaper
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import app.gyrolet.mpvrx.ui.browser.dialogs.PlaylistAddCandidate
 import app.gyrolet.mpvrx.ui.browser.playlist.PlaylistDetailScreen
 import app.gyrolet.mpvrx.ui.browser.selection.rememberSelectionManager
@@ -298,9 +308,26 @@ data class NetworkBrowserScreen(
       }
     }
 
+    val animeHazeState = rememberHazeState()
+    val density = LocalDensity.current
+    val animeBlurEndPx = with(density) { 28.dp.toPx() }
+    val animeTopBlurTarget by remember(isAnimeLibrary, animeGridState, animeBlurEndPx) {
+      derivedStateOf {
+        if (!isAnimeLibrary) 0f
+        else if (animeGridState.firstVisibleItemIndex > 0) 1f
+        else (animeGridState.firstVisibleItemScrollOffset / animeBlurEndPx).coerceIn(0f, 1f)
+      }
+    }
+    val animeTopBlurAlpha by animateFloatAsState(
+      targetValue = animeTopBlurTarget,
+      animationSpec = tween(durationMillis = 160),
+      label = "animeLibraryTopBlurAlpha",
+    )
+
     Scaffold(
       containerColor = app.gyrolet.mpvrx.ui.theme.wallpaperAwareBackgroundColor(),
       topBar = {
+        val renderTopBar: @Composable () -> Unit = {
         if (isSearching) {
           InlineSearchBar(
             query = searchQuery,
@@ -340,6 +367,18 @@ data class NetworkBrowserScreen(
           BrowserTopBar(
             title = normalizedPath.segments.lastOrNull() ?: connectionName,
             forceHeadlineSmall = isAnimeLibrary,
+            colors =
+              if (isAnimeLibrary) {
+                TopAppBarDefaults.topAppBarColors(
+                  containerColor = Color.Transparent,
+                  scrolledContainerColor = Color.Transparent,
+                  titleContentColor = MaterialTheme.colorScheme.onSurface.onWallpaper(),
+                  navigationIconContentColor = MaterialTheme.colorScheme.onSurface.onWallpaper(),
+                  actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant.onWallpaper(),
+                )
+              } else {
+                null
+              },
             isInSelectionMode = selectionManager.isInSelectionMode,
             selectedCount = selectedFiles.size,
             // Folders and playlist files are not selectable here, so the selectable media is the
@@ -402,6 +441,23 @@ data class NetworkBrowserScreen(
             },
           )
         }
+        }
+        if (isAnimeLibrary) {
+          Box(Modifier.fillMaxWidth()) {
+            if (animeTopBlurAlpha > 0.01f) {
+              ProgressiveDetailsTopBackdrop(
+                state = animeHazeState,
+                surfaceColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.matchParentSize().alpha(animeTopBlurAlpha),
+              )
+            }
+            Box(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
+              renderTopBar()
+            }
+          }
+        } else {
+          renderTopBar()
+        }
       },
       bottomBar = {
         if (selectedFiles.isNotEmpty()) {
@@ -423,8 +479,12 @@ data class NetworkBrowserScreen(
           connection = requireNotNull(connection), currentPath = currentPath, searchQuery = searchQuery,
           onPlay = { file, episodes -> viewModel.playAnimeVideo(file, episodes) },
           onBrowse = { folder -> backstack.navigateTo(NetworkBrowserScreen(connectionId, connectionName, folder.path, showAnimeLibrary = false)) },
-          onRefresh = { viewModel.loadFiles(forceStorageScan = true) }, modifier = Modifier.padding(padding),
-          isRefreshing = isRefreshing.value, libraryGridState = animeGridState,
+          onRefresh = { viewModel.loadFiles(forceStorageScan = true) },
+          modifier = Modifier.fillMaxSize().hazeSource(animeHazeState),
+          isRefreshing = isRefreshing.value,
+          libraryGridState = animeGridState,
+          topContentPadding = (padding.calculateTopPadding() - 18.dp).coerceAtLeast(0.dp),
+          bottomContentPadding = padding.calculateBottomPadding(),
           onOpenDetails = { key, directory, title -> backstack.navigateTo(AnimeDetailsScreen(connectionId, connectionName, key, directory, title)) },
         )
       } else NetworkBrowserContent(

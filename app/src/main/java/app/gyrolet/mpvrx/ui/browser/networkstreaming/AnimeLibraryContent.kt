@@ -18,6 +18,8 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -35,6 +37,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
@@ -71,6 +74,8 @@ internal fun AnimeLibraryContent(
   isRefreshing: Boolean = false,
   libraryGridState: LazyGridState? = null,
   detailListState: LazyListState? = null,
+  topContentPadding: Dp = 0.dp,
+  bottomContentPadding: Dp = 0.dp,
   onEditMatch: () -> Unit = {},
   onEditPoster: () -> Unit = {},
   onEditLogo: () -> Unit = {},
@@ -175,7 +180,20 @@ internal fun AnimeLibraryContent(
   var activeFilter by rememberSaveable(connection.id, currentPath) { mutableStateOf(AnimeLibraryFilter.ALL) }
   var recommendedKey by rememberSaveable(connection.id, currentPath) { mutableStateOf<String?>(null) }
 
-  if (detailKey == null && visible.isNotEmpty()) PullToRefreshBox(isRefreshing = isRefreshing, onRefresh = { onRefresh(); anime.schedule(connection.id, allFiles, retryUnmatched = true) }, modifier = modifier.fillMaxSize()) {
+  val pullRefreshState = rememberPullToRefreshState()
+  if (detailKey == null && visible.isNotEmpty()) PullToRefreshBox(
+    isRefreshing = isRefreshing,
+    onRefresh = { onRefresh(); anime.schedule(connection.id, allFiles, retryUnmatched = true) },
+    state = pullRefreshState,
+    indicator = {
+      PullToRefreshDefaults.Indicator(
+        state = pullRefreshState,
+        isRefreshing = isRefreshing,
+        modifier = Modifier.align(Alignment.TopCenter).padding(top = topContentPadding),
+      )
+    },
+    modifier = modifier.fillMaxSize(),
+  ) {
   val recommendationPool = remember(visible, catalog) {
     visible.filter { catalog.subjects[catalog.folders[it.key]?.subjectId]?.libraryCover?.isNotBlank() == true }
       .ifEmpty { visible }
@@ -230,7 +248,7 @@ internal fun AnimeLibraryContent(
   }
   val ratingGold = Color(0xFFFFCA28)
   LazyVerticalGrid(state = retainedGridState, columns = GridCells.Adaptive(145.dp), modifier = Modifier.fillMaxSize(),
-    contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
+    contentPadding = PaddingValues(16.dp, topContentPadding + 8.dp, 16.dp, bottomContentPadding + 96.dp),
     horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
     if (featured != null && searchQuery.isBlank()) item(key = "anime-featured", span = { GridItemSpan(maxLineSpan) }) {
       val shufflePick = {
@@ -593,10 +611,10 @@ internal fun AnimeLibraryContent(
     gridState = retainedGridState,
     dragLabelProvider = { index -> scrollLabels.getOrNull(index) },
     dragLabelSize = if (sortType == AnimeSortType.Year) 64.dp else 48.dp,
-    modifier = Modifier.align(Alignment.CenterEnd).padding(top = 8.dp, bottom = 96.dp, end = 4.dp),
+    modifier = Modifier.align(Alignment.CenterEnd).padding(top = topContentPadding + 8.dp, bottom = bottomContentPadding + 96.dp, end = 4.dp),
   )
   if (matchProgress.running) Surface(
-    modifier = Modifier.align(Alignment.TopCenter).padding(top = if (isRefreshing) 48.dp else 8.dp),
+    modifier = Modifier.align(Alignment.TopCenter).padding(top = topContentPadding + if (isRefreshing) 48.dp else 8.dp),
     shape = RoundedCornerShape(16.dp), tonalElevation = 3.dp,
   ) {
     Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -605,7 +623,10 @@ internal fun AnimeLibraryContent(
     }
   }
   }
-  if (detailKey == null && visible.isEmpty()) Column(modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+  if (detailKey == null && visible.isEmpty()) Column(
+    modifier.padding(start = 24.dp, top = topContentPadding + 24.dp, end = 24.dp, bottom = 24.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
     val readingCache = !snapshot.loaded || (snapshot.groups.isNotEmpty() && searchQuery.isBlank())
     if (readingCache) CircularProgressIndicator(Modifier.size(24.dp))
     Text(stringResource(when {
