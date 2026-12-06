@@ -3064,6 +3064,9 @@
     <string name="anime_artwork_tmdb_id">TMDB title ID</string>
     <string name="anime_artwork_tv">TV series</string>
     <string name="anime_artwork_movie">Movie</string>
+    <string name="anime_more_actions">More actions</string>
+    <string name="anime_synopsis_expand">Show more</string>
+    <string name="anime_synopsis_collapse">Show less</string>
   <string name="navbar_glow_title">Glass Glow</string>
   <string name="navbar_glow_summary">Show navbar rim lighting and touch glow</string>
   <string name="legacy_navigation_bar_title">Legacy navigation bar</string>

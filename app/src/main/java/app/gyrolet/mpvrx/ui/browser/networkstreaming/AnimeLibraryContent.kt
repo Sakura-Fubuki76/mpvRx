@@ -1,10 +1,14 @@
 package app.gyrolet.mpvrx.ui.browser.networkstreaming
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -21,8 +25,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.cloud.*
@@ -31,6 +37,8 @@ import app.gyrolet.mpvrx.repository.*
 import app.gyrolet.mpvrx.presentation.components.RemoteImage
 import app.gyrolet.mpvrx.ui.browser.cards.NetworkVideoCard
 import app.gyrolet.mpvrx.ui.browser.components.ExpressiveScrollBar
+import app.gyrolet.mpvrx.ui.icons.Icon
+import app.gyrolet.mpvrx.ui.icons.Icons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -48,6 +56,7 @@ internal fun AnimeLibraryContent(
   detailKey: String? = null,
   isRefreshing: Boolean = false,
   libraryGridState: LazyGridState? = null,
+  detailListState: LazyListState? = null,
   onEditMatch: () -> Unit = {},
   onEditPoster: () -> Unit = {},
   onEditLogo: () -> Unit = {},
@@ -276,31 +285,94 @@ internal fun AnimeLibraryContent(
     val subject = catalog.subjects[binding?.subjectId]
     val title = subject?.title ?: libraryGroups[path]?.query.orEmpty()
     val detailCover = subject?.detailCover.orEmpty()
+    val hasCoverHero = showPoster && detailCover.isNotBlank()
     var coverRatio by remember(detailCover) { mutableFloatStateOf(2f / 3f) }
-      LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 40.dp)) {
-        item {
+    val resolvedDetailListState = detailListState ?: rememberLazyListState()
+    var summaryExpanded by remember(path) { mutableStateOf(false) }
+    var summaryOverflow by remember(path, subject?.summary) { mutableStateOf(false) }
+    val ratingGold = Color(0xFFFFCA28)
+
+      LazyColumn(
+        state = resolvedDetailListState,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 40.dp),
+      ) {
+        item(key = "anime-detail-hero") {
           Column {
-            if (showPoster && detailCover.isNotBlank()) Box(Modifier.fillMaxWidth().aspectRatio(coverRatio)) {
-              RemoteImage(detailCover, title, Modifier.fillMaxSize()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                  drawContent()
-                  drawRect(Brush.verticalGradient(0f to Color.White, .45f to Color.White, .95f to Color.Transparent),
-                    blendMode = BlendMode.DstIn)
-                }, ContentScale.Fit, Alignment.TopCenter, onAspectRatio = { coverRatio = it })
-              AnimeDetailsTitle(title, subject?.displayLogo.orEmpty(), showPoster,
-                Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 16.dp))
+            if (hasCoverHero) {
+              Box(Modifier.fillMaxWidth().aspectRatio(coverRatio)) {
+                RemoteImage(detailCover, title, Modifier.fillMaxSize()
+                  .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                  .drawWithContent {
+                    drawContent()
+                    drawRect(Brush.verticalGradient(0f to Color.White, .45f to Color.White, .95f to Color.Transparent),
+                      blendMode = BlendMode.DstIn)
+                  }, ContentScale.Fit, Alignment.TopCenter, onAspectRatio = { coverRatio = it })
+                AnimeDetailsTitle(title, subject?.displayLogo.orEmpty(), showPoster,
+                  Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 16.dp))
+              }
             }
-            Column(Modifier.padding(24.dp)) {
-              if (!showPoster || detailCover.isBlank()) AnimeDetailsTitle(title, "", false)
-              Text(listOfNotNull(subject?.date?.take(4), subject?.score?.takeIf { it > 0 }?.let { String.format(java.util.Locale.ROOT, "%.1f", it) },
-                subject?.tags?.take(3)?.joinToString(" · ")).joinToString("  ·  "), Modifier.fillMaxWidth().padding(top = 12.dp),
-                style = MaterialTheme.typography.bodyMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .then(if (!hasCoverHero) Modifier.statusBarsPadding().padding(top = 64.dp) else Modifier)
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              if (!hasCoverHero) AnimeDetailsTitle(title, "", false)
+              val titleKeys = remember(subject, title) {
+                listOfNotNull(title, subject?.title, subject?.name, subject?.chineseName)
+                  .map(::animeNameKey)
+                  .filter { it.isNotBlank() }
+                  .toSet()
+              }
+              val filteredTags = remember(subject?.tags, titleKeys) {
+                subject?.tags.orEmpty()
+                  .filter { tag -> tag.isNotBlank() && animeNameKey(tag) !in titleKeys }
+                  .distinct()
+                  .take(3)
+              }
+              val year = subject?.date?.take(4)?.takeIf { it.isNotBlank() }
+              val score = subject?.score?.takeIf { it > 0 }
+              val mutedText = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.78f)
+              if (year != null || score != null || filteredTags.isNotEmpty()) {
+                FlowRow(
+                  modifier = Modifier.fillMaxWidth().padding(top = if (hasCoverHero) 4.dp else 12.dp),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                  verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                ) {
+                  var hasPrev = false
+                  if (year != null) {
+                    Text(year, style = MaterialTheme.typography.bodyMedium, color = mutedText)
+                    hasPrev = true
+                  }
+                  if (score != null) {
+                    if (hasPrev) Text("·", style = MaterialTheme.typography.bodyMedium, color = mutedText)
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                      Icon(Icons.RoundedFilled.Star, contentDescription = null, modifier = Modifier.size(16.dp), tint = ratingGold)
+                      Text(
+                        String.format(java.util.Locale.ROOT, "%.1f", score),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                      )
+                    }
+                    hasPrev = true
+                  }
+                  filteredTags.forEach { tag ->
+                    if (hasPrev) Text("·", style = MaterialTheme.typography.bodyMedium, color = mutedText)
+                    Text(tag, style = MaterialTheme.typography.bodyMedium, color = mutedText)
+                    hasPrev = true
+                  }
+                }
+              }
             }
           }
         }
 
-        item {
+        item(key = "anime-detail-actions") {
           val directory = libraryGroups[path]?.directory ?: currentPath
           val regularFiles = files.filter { (it.path in libraryGroups[path]?.regularPaths.orEmpty() || animeSectionPath(directory, it).isEmpty()) && !parseAnimeFilename(it.name).special }.ifEmpty { files }
           val resume = app.gyrolet.mpvrx.domain.cloud.animeResumeFile(
@@ -310,23 +382,75 @@ internal fun AnimeLibraryContent(
           )
           resume?.let { file ->
             val partial = playback[app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(connection.id, file.path)]?.lastPosition?.let { it > 0 } == true
-            Button(onClick = { onPlay(file, regularFiles) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-              Text(stringResource(if (partial) R.string.anime_continue else R.string.anime_play))
+            val anyWatched = regularFiles.any { playback[app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(connection.id, it.path)]?.hasBeenWatched == true }
+            val parsed = remember(file.name) { parseAnimeFilename(file.name) }
+            val offset = libraryGroups[path]?.episodeOffsets?.get(file.path) ?: binding?.episodeOffset ?: 0
+            val ep = subject?.let { animeMappedEpisode(it, file.name, offset, true) }
+            val epNum = ep?.number ?: parsed.episode?.minus(offset)
+            val epTag = epNum?.let {
+              val formatted = if (it % 1.0 == 0.0) it.toInt().toString().padStart(2, '0') else it.toString()
+              "EP $formatted"
+            }
+            val baseLabel = stringResource(if (partial || anyWatched) R.string.anime_continue else R.string.anime_play)
+            val ctaLabel = if (epTag != null) "$baseLabel · $epTag" else baseLabel
+            Button(
+              onClick = { onPlay(file, regularFiles) },
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 4.dp)
+                .heightIn(min = 50.dp),
+              shape = RoundedCornerShape(25.dp),
+            ) {
+              Icon(Icons.RoundedFilled.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+              Spacer(Modifier.width(8.dp))
+              Text(ctaLabel, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
             }
           }
-          FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = {
-              val directory = libraryGroups[path]?.directory ?: currentPath
-              onBrowse(NetworkFile(directory.substringAfterLast('/'), directory, 0, true))
-            }) { Text(stringResource(R.string.anime_browse_files)) }
-            TextButton(onClick = onEditMatch) { Text(stringResource(R.string.anime_match_edit)) }
-            if (subject != null) {
-              TextButton(onClick = onEditPoster) { Text(stringResource(R.string.anime_poster_match)) }
-              TextButton(onClick = onEditLogo) { Text(stringResource(R.string.anime_logo_match)) }
+          subject?.summary?.takeIf { it.isNotBlank() }?.let { summary ->
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 14.dp)
+                .animateContentSize(),
+            ) {
+              Text(
+                text = summary,
+                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                maxLines = if (summaryExpanded) Int.MAX_VALUE else 4,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { layout -> if (!summaryExpanded) summaryOverflow = layout.hasVisualOverflow },
+                modifier = if (summaryOverflow || summaryExpanded) {
+                  Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { summaryExpanded = !summaryExpanded }
+                } else {
+                  Modifier.fillMaxWidth()
+                },
+              )
+              if (summaryOverflow || summaryExpanded) {
+                Row(
+                  modifier = Modifier
+                    .align(Alignment.End)
+                    .padding(top = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { summaryExpanded = !summaryExpanded }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                  Text(
+                    text = stringResource(if (summaryExpanded) R.string.anime_synopsis_collapse else R.string.anime_synopsis_expand),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                  Icon(
+                    imageVector = if (summaryExpanded) Icons.RoundedFilled.ExpandLess else Icons.RoundedFilled.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
             }
-          }
-          subject?.summary?.takeIf { it.isNotBlank() }?.let {
-            Text(it, Modifier.padding(24.dp, 12.dp), style = MaterialTheme.typography.bodyMedium)
           }
           Text(stringResource(R.string.anime_episodes), Modifier.padding(24.dp, 12.dp), style = MaterialTheme.typography.titleLarge)
         }

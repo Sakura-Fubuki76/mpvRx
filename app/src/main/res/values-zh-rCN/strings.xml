@@ -2610,6 +2610,9 @@
     <string name="anime_artwork_tmdb_id">TMDB 作品 ID</string>
     <string name="anime_artwork_tv">剧集</string>
     <string name="anime_artwork_movie">电影</string>
+    <string name="anime_more_actions">更多操作</string>
+    <string name="anime_synopsis_expand">展开简介</string>
+    <string name="anime_synopsis_collapse">收起</string>
   <string name="navbar_glow_title">玻璃辉光</string>
   <string name="navbar_glow_summary">显示导航栏边缘光照和触摸辉光</string>
   <string name="legacy_navigation_bar_title">经典导航栏</string>
