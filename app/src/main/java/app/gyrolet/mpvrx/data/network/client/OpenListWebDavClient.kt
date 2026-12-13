@@ -43,17 +43,20 @@ class OpenListWebDavClient(
   }
   override suspend fun listFiles(path: String, forceRefresh: Boolean): Result<List<app.gyrolet.mpvrx.domain.network.NetworkFile>> {
     val knownSupported = supported()
-    if (knownSupported != false) {
+    // A forced tree walk probes once at the root even after a transient discovery failure.
+    // On a plain DAV server keep the negative result for its descendants.
+    if (knownSupported != false || (forceRefresh && NetworkPath.from(path).value == "/")) {
       val result = api.listFiles(path, forceRefresh)
+      currentCoroutineContext().ensureActive()
+      val error = result.exceptionOrNull()
+      if (error is CancellationException) throw error
       if (capabilities.size > 128) capabilities.clear()
       // A missing/temporarily unavailable child is not evidence that a previously identified
       // OpenList server lost its API. Whole-tree refreshes encounter these independently.
-      val apiSupported = result.isSuccess || knownSupported == true
+      val apiSupported = result.isSuccess || knownSupported == true || supported() == true
       capabilities[connection.id] = Capability(connection.copy(lastConnected = 0, name = "", autoConnect = false).hashCode(), apiSupported, System.currentTimeMillis())
       app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("openlist.list", connection.id, path, "success=${result.isSuccess} items=${result.getOrNull()?.size ?: 0}")
       if (result.isSuccess) return result
-      val error = result.exceptionOrNull()
-      if (error is CancellationException) throw error
       // On an already-identified OpenList server, a timeout reflects upstream slowness or rate
       // limiting; falling back to /dav hits the same backend with a second blocking request.
       if (knownSupported == true && error is java.io.InterruptedIOException) return result

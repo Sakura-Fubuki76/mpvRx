@@ -13,7 +13,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OpenListRefreshTest {
-  private fun list(refresh: Boolean): List<JsonObject> = runBlocking {
+  private fun list(refresh: Boolean, pageSize: Int = 200): List<JsonObject> = runBlocking {
     val requests = mutableListOf<JsonObject>()
     val http = OkHttpClient.Builder().addInterceptor { chain ->
       val buffer = Buffer()
@@ -22,7 +22,7 @@ class OpenListRefreshTest {
       requests += body
       val page = body.getValue("page").jsonPrimitive.int
       val content = buildJsonArray {
-        repeat(if (page == 1) 200 else 1) { index ->
+        repeat(minOf(pageSize, 201 - (page - 1) * pageSize)) { index ->
           add(buildJsonObject { put("name", "$page-$index"); put("is_dir", true) })
         }
       }
@@ -50,5 +50,10 @@ class OpenListRefreshTest {
 
   @Test fun ordinaryListingsKeepServerCacheEnabled() {
     assertTrue(list(false).all { !it.getValue("refresh").jsonPrimitive.boolean })
+  }
+
+  @Test fun serverPageLimitDoesNotHideLaterSeries() {
+    val requests = list(true, pageSize = 100)
+    assertEquals(listOf(true, false, false), requests.map { it.getValue("refresh").jsonPrimitive.boolean })
   }
 }

@@ -89,7 +89,27 @@ class OpenListClientTest {
 
   @Test fun fileRevisionAndSignedExtensionUseStableIdentity() {
     assertNotEquals(cloudMediaKey(connection, "/movie.mp4", 1, 2), cloudMediaKey(connection, "/movie.mp4", 2, 2))
+    assertNotEquals(cloudMediaKey(connection, "/movie.mp4", 1, 2), cloudMediaKey(connection, "/movie.mp4", 1, 3))
+    assertEquals(
+      cloudMediaKey(null, "https://example.test/movie.mp4?sign=old", 1, 2),
+      cloudMediaKey(null, "https://example.test/movie.mp4?sign=new", 1, 2),
+    )
     assertEquals("mp4", cloudMediaExtension("https://example.test/movie.mp4?sign=123"))
+  }
+
+  @Test fun missingDirectoryDataCannotConfirmDeletion() = runBlocking {
+    suspend fun listing(data: String) = OpenListClient(connection.copy(isAnonymous = true),
+      OkHttpClient.Builder().addInterceptor { chain ->
+        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+          .body("""{"code":200,"data":$data}""".toResponseBody()).build()
+      }.build()).listFiles("/", true)
+
+    assertTrue(listing("null").isFailure)
+    assertTrue(listing("""{"content":[]}""").isFailure)
+    assertTrue(listing("""{"total":1,"content":null}""").isFailure)
+    assertTrue(listing("""{"total":0,"content":"invalid"}""").isFailure)
+    assertTrue(listing("""{"total":0,"content":null}""").getOrThrow().isEmpty())
+    assertTrue(listing("""{"total":0,"content":[]}""").getOrThrow().isEmpty())
   }
   @Test fun thumbnailRefreshesExpiredCdnAddressWithoutApiCredentials() = runBlocking {
     var resolves = 0

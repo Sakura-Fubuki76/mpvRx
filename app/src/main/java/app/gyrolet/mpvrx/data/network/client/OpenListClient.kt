@@ -79,14 +79,27 @@ class OpenListClient(
       val data = api("fs/list", buildJsonObject {
         put("path", fullPath(path)); put("password", ""); put("page", page); put("per_page", 200); put("refresh", forceRefresh && page == 1)
       })
-      val items = data["content"] as? JsonArray ?: JsonArray(emptyList())
+      // A malformed success response must not erase a previously indexed subtree.
+      val total = (data["total"] as? JsonPrimitive)?.longOrNull
+      check(total != null && total >= 0) { "Invalid OpenList directory total" }
+      val items = when (val content = data["content"]) {
+        is JsonArray -> content
+        null, kotlinx.serialization.json.JsonNull -> {
+          check(total == 0L) { "Missing OpenList directory content" }
+          JsonArray(emptyList())
+        }
+        else -> error("Invalid OpenList directory content")
+      }
+      val before = files.size
       items.forEach { item ->
         val obj = item.jsonObject
         val child = directory.child(obj.string("name"))
         files[child.value] = obj.file(child)
       }
-      val total = data.long("total")
-      if (items.isEmpty() || files.size >= total || items.size < 200) break
+      if (files.size >= total) break
+      // Some servers cap per_page below the requested size. A short page with more
+      // advertised entries must never be committed as a complete directory.
+      check(files.size > before) { "Incomplete OpenList directory listing" }
       check(page++ < 10_000) { "OpenList pagination exceeded limit" }
     } while (true)
     files.values.toList()

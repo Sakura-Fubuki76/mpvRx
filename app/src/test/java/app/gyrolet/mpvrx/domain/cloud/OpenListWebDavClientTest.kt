@@ -17,6 +17,8 @@ class OpenListWebDavClientTest {
     var streamConnects = 0
     var connectedState = true
     var lists = 0
+    val forcedPaths = mutableListOf<String>()
+    var listing: ((String, Boolean) -> List<NetworkFile>)? = null
     var streams = 0
     var sizes = 0
     override suspend fun getFileSize(path: String): Result<Long> {
@@ -27,6 +29,11 @@ class OpenListWebDavClientTest {
     override suspend fun connectForStream(): Result<Unit> { streamConnects++; connectedState = true; return Result.success(Unit) }
     override suspend fun disconnect() { connectedState = false }
     override fun isConnected() = connectedState
+    override suspend fun listFiles(path: String, forceRefresh: Boolean): Result<List<NetworkFile>> {
+      if (forceRefresh) forcedPaths.add(path)
+      listing?.let { return Result.success(it(path, forceRefresh)) }
+      return listFiles(path)
+    }
     override suspend fun listFiles(path: String): Result<List<NetworkFile>> {
       lists++
       if (path == timeoutDirectory) return Result.failure(java.net.SocketTimeoutException("timed out"))
@@ -51,6 +58,48 @@ class OpenListWebDavClientTest {
     assertTrue(client.getFileStream("/video.mp4", 0).isSuccess)
     assertEquals(1, dav.streams)
   }
+  @Test fun forcedWalkFindsNewEpisodeWithUnchangedParentAndWarmServerCache() = runBlocking {
+    val api = Fake(true)
+    var episodes = 1
+    val show = NetworkFile("show", "/show", 0, true)
+    api.listing = { path, force ->
+      if (path == "/") listOf(show)
+      else (1..if (force) episodes else 1).map { NetworkFile("$it.mkv", "/show/$it.mkv", 10, false) }
+    }
+    val client = OpenListWebDavClient(connection(83), Fake(false), api)
+    suspend fun walk(force: Boolean) = CloudFolderScanner(83, { client.listFiles(it, force) }, {}, parallelism = 4).scan("/")
+    assertEquals(1, walk(true).videoCount)
+    episodes++
+    assertEquals(1, walk(false).videoCount)
+    assertEquals(2, walk(true).videoCount)
+    assertEquals(listOf("/", "/show", "/", "/show"), api.forcedPaths)
+  }
+
+  @Test fun forcedRootRecoversFromFailedDiscoveryAndRefreshesNestedEpisodes() = runBlocking {
+    val dav = Fake(true)
+    val api = Fake(true).apply { timeoutDirectory = "/" }
+    val client = OpenListWebDavClient(connection(81), dav, api)
+    client.listFiles("/").getOrThrow()
+    api.timeoutDirectory = null
+    client.listFiles("/series").getOrThrow()
+    assertEquals(1, api.lists)
+    client.listFiles("/", true).getOrThrow()
+    client.listFiles("/series", true).getOrThrow()
+    assertEquals(listOf("/", "/series"), api.forcedPaths)
+    assertEquals(2, dav.lists)
+  }
+
+  @Test fun plainDavDoesNotProbeEveryDescendantOfAForcedWalk() = runBlocking {
+    val dav = Fake(true)
+    val api = Fake(false)
+    val client = OpenListWebDavClient(connection(82), dav, api)
+    client.listFiles("/").getOrThrow()
+    client.listFiles("/", true).getOrThrow()
+    client.listFiles("/series", true).getOrThrow()
+    assertEquals(listOf("/"), api.forcedPaths)
+    assertEquals(3, dav.lists)
+  }
+
   @Test fun identifiedOpenListStreamsThroughApi() = runBlocking {
     val dav = Fake(true); val api = Fake(true)
     val client = OpenListWebDavClient(connection(73), dav, api)
