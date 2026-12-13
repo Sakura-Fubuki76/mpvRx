@@ -108,6 +108,11 @@ data class AnimeDetailsScreen(
     LaunchedEffect(connectionId, directory) { model.loadAnimeConnection() }
     DisposableEffect(model) { onDispose { model.pauseBackgroundWork() } }
     val connection by model.connection.collectAsState()
+    val refreshingAnime by model.refreshingAnime.collectAsState()
+    val refreshError by model.error.collectAsState()
+    LaunchedEffect(refreshError) {
+      refreshError?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
+    }
     val repository = koinInject<AnimeRepository>()
     val client = koinInject<OkHttpClient>()
     val catalog by remember(connectionId) { repository.observe(connectionId) }
@@ -191,7 +196,9 @@ data class AnimeDetailsScreen(
               server, "/", "",
               onPlay = { file, queue -> model.playAnimeVideo(file, queue) },
               onBrowse = { folder -> backstack.navigateTo(NetworkBrowserScreen(connectionId, connectionName, folder.path, showAnimeLibrary = false)) },
-              onRefresh = { model.loadFiles(forceStorageScan = true) },
+              onRefresh = { model.loadFiles(forceStorageScan = true, showAnimeLibrary = true) },
+              isRefreshing = refreshingAnime,
+              topContentPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp,
               detailKey = groupKey,
               detailListState = detailListState,
               onEditMatch = { editMatch = true },

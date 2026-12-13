@@ -31,6 +31,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -197,6 +199,7 @@ data class NetworkBrowserScreen(
     val isAnimeLibrary = connection?.isAnime == true && isCloudLibrary && showAnimeLibrary && !isPickerMode
     val effectiveLayout = networkLayoutMode
     val isLoading by viewModel.isLoading.collectAsState()
+    val refreshingAnime by viewModel.refreshingAnime.collectAsState()
     val error by viewModel.error.collectAsState()
     val isDlna = connection?.protocol == NetworkProtocol.DLNA
     val orderedDlnaFolder = isDlna && DlnaPath.isOrderedContainer(normalizedPath)
@@ -204,8 +207,8 @@ data class NetworkBrowserScreen(
 
     // Keep the last successful directory listing in place on transient failures, but
     // report the failed operation rather than silently swallowing its error.
-    LaunchedEffect(error, files.isNotEmpty()) {
-      if (error != null && files.isNotEmpty()) {
+    LaunchedEffect(error, isAnimeLibrary || files.isNotEmpty()) {
+      if (error != null && (isAnimeLibrary || files.isNotEmpty())) {
         Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
       }
     }
@@ -224,7 +227,7 @@ data class NetworkBrowserScreen(
     // Each resolved path has its own ViewModel. Reload when that particular
     // owner changes, including when Navigation 3 restores a previous entry.
     LaunchedEffect(viewModel) {
-      viewModel.loadFiles()
+      viewModel.loadFiles(showAnimeLibrary = showAnimeLibrary && !isPickerMode)
     }
 
     LaunchedEffect(viewModel) {
@@ -476,9 +479,9 @@ data class NetworkBrowserScreen(
           connection = requireNotNull(connection), currentPath = currentPath, searchQuery = searchQuery,
           onPlay = { file, episodes -> viewModel.playAnimeVideo(file, episodes) },
           onBrowse = { folder -> backstack.navigateTo(NetworkBrowserScreen(connectionId, connectionName, folder.path, showAnimeLibrary = false)) },
-          onRefresh = { viewModel.loadFiles(forceStorageScan = true) },
+          onRefresh = { viewModel.loadFiles(forceStorageScan = true, showAnimeLibrary = true) },
           modifier = Modifier.fillMaxSize().hazeSource(animeHazeState),
-          isRefreshing = isRefreshing.value,
+          isRefreshing = refreshingAnime,
           libraryGridState = animeGridState,
           topContentPadding = (padding.calculateTopPadding() - 18.dp).coerceAtLeast(0.dp),
           bottomContentPadding = padding.calculateBottomPadding(),
@@ -500,7 +503,7 @@ data class NetworkBrowserScreen(
         includeAudio = targetPlaylistIsAudio ?: showAudio,
         searchQuery = if (indexResults != null) "" else searchQuery,
         bottomClearance = if (hasBottomAction) 0.dp else LocalNavigationBarHeight.current,
-        onRefresh = { viewModel.loadFiles(forceStorageScan = true) },
+          onRefresh = { viewModel.refreshFiles() },
         preserveServerOrder = orderedDlnaFolder,
         onFolderClick = { folder ->
           backstack.navigateTo(
@@ -685,11 +688,17 @@ private fun NetworkBrowserContent(
       }
     }
 
+  PullRefreshBox(
+    isRefreshing = isRefreshing,
+    onRefresh = onRefresh,
+    enabled = !isLoading,
+    modifier = modifier.fillMaxSize(),
+  ) {
   when {
     isLoading && files.isEmpty() -> {
       Box(
         modifier =
-          modifier
+          Modifier
             .fillMaxSize()
             .padding(bottom = 80.dp),
         contentAlignment = Alignment.Center,
@@ -703,7 +712,7 @@ private fun NetworkBrowserContent(
 
     error != null && files.isEmpty() -> {
       Box(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.Center,
       ) {
         EmptyState(
@@ -716,7 +725,7 @@ private fun NetworkBrowserContent(
 
     files.isEmpty() -> {
       Box(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.Center,
       ) {
         EmptyState(
@@ -729,7 +738,7 @@ private fun NetworkBrowserContent(
 
     filteredFiles.isEmpty() -> {
       Box(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.Center,
       ) {
         EmptyState(
@@ -756,7 +765,7 @@ private fun NetworkBrowserContent(
       val hasHiddenImages = !includeImages && filteredFiles.any { it.isNetworkImageFile() }
       if (folders.isEmpty() && videos.isEmpty() && images.isEmpty()) {
         Box(
-          modifier = modifier.fillMaxSize(),
+          modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
           contentAlignment = Alignment.Center,
         ) {
           EmptyState(
@@ -770,7 +779,7 @@ private fun NetworkBrowserContent(
               },
           )
         }
-        return
+        return@PullRefreshBox
       }
 
       val isGrid = networkLayoutMode == MediaLayoutMode.GRID
@@ -805,12 +814,6 @@ private fun NetworkBrowserContent(
         label = "scrollbarAlpha",
       )
 
-      PullRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = onRefresh,
-        listState = listState,
-        modifier = modifier.fillMaxSize(),
-      ) {
         val scrollbarLabels =
           remember(folders, videos, images) {
             buildList<String?> {

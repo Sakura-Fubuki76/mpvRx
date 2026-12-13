@@ -10,13 +10,17 @@ import app.gyrolet.mpvrx.database.entities.CloudVideoMetadataEntity
 import app.gyrolet.mpvrx.data.network.proxy.NetworkStreamingProxy
 import app.gyrolet.mpvrx.domain.cloud.probeVideoDurationMs
 import app.gyrolet.mpvrx.domain.network.NetworkConnection
+import app.gyrolet.mpvrx.domain.cloud.CloudDirectoryValidation
+import app.gyrolet.mpvrx.domain.cloud.reuseCloudTree
 import app.gyrolet.mpvrx.domain.network.NetworkFile
 import app.gyrolet.mpvrx.domain.network.NetworkPath
+import app.gyrolet.mpvrx.domain.network.NetworkProtocol
 import app.gyrolet.mpvrx.utils.storage.FileTypeUtils
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -56,8 +60,7 @@ class CloudMetadataRepository(
   private val locks = Array(64) { Mutex() }
 
   private val storageScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
-  private data class StorageScan(val revision: String, val job: kotlinx.coroutines.Job, var completedAt: Long = 0,
-    val validatesDirectories: Boolean = false)
+  private data class StorageScan(val revision: String, val job: kotlinx.coroutines.Job, val directories: CloudDirectoryValidation)
   private val storageScans = java.util.concurrent.ConcurrentHashMap<Long, StorageScan>()
   private val durationRefreshLock = Any()
   private val pendingDurationFolders = mutableMapOf<Long, MutableSet<String>>()
@@ -66,25 +69,25 @@ class CloudMetadataRepository(
   /** Survives directory navigation; starts at the connection root, not the visible folder. */
   @Synchronized
   fun scanStorage(connection: NetworkConnection, network: NetworkRepository, includeThumbnails: Boolean,
-    strategy: String = "", force: Boolean = false, validateDirectories: Boolean = false) {
-    if (connection.protocol !in setOf(app.gyrolet.mpvrx.domain.network.NetworkProtocol.WEBDAV, app.gyrolet.mpvrx.domain.network.NetworkProtocol.OPENLIST)) return
+    strategy: String = "", force: Boolean = false,
+    refreshedPath: String? = null): Deferred<Boolean>? {
+    if (connection.protocol !in setOf(app.gyrolet.mpvrx.domain.network.NetworkProtocol.WEBDAV, app.gyrolet.mpvrx.domain.network.NetworkProtocol.OPENLIST)) return null
     val revision = "${connection.copy(lastConnected = 0, name = "", autoConnect = false).hashCode()}|$includeThumbnails|$strategy"
     val indexKey = "completeTree.v2.${connection.id}"
     val indexIdentity = app.gyrolet.mpvrx.domain.cloud.cloudIndexIdentity(connection)
     val revalidateTree = indexVersions.getString(indexKey, null) != indexIdentity
     val previous = storageScans[connection.id]
-    if (!force && previous?.revision == revision &&
-      ((previous.job.isActive && (!validateDirectories || previous.validatesDirectories)) ||
-      (!validateDirectories && previous.completedAt > 0 && System.currentTimeMillis() - previous.completedAt < 30 * 60_000))) {
-      CloudTrace.event("storage.skip", connection.id, detail = "reason=${if (previous.job.isActive) "running" else "fresh_complete"}")
-      return
+    if (!force && previous?.revision == revision && previous.directories.canReuse()) {
+      CloudTrace.event("storage.skip", connection.id, detail = "reason=${if (!previous.directories.result.isCompleted) "running" else "indexed"}")
+      return previous.directories.result
     }
-    CloudTrace.event("storage.schedule", connection.id, detail = "thumbnails=$includeThumbnails force=$force validateDirectories=$validateDirectories treeUpgrade=$revalidateTree replacing=${previous != null}")
+    CloudTrace.event("storage.schedule", connection.id, detail = "thumbnails=$includeThumbnails force=$force treeUpgrade=$revalidateTree replacing=${previous != null}")
     previous?.job?.cancel()
+    val directories = CloudDirectoryValidation()
     val job = storageScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
       try {
         android.util.Log.d("CloudBatch", "storage start connection=${connection.id}")
-        val discovered = hashSetOf<String>()
+        val discovered = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         var fileCount = 0
         val metadataComplete = java.util.concurrent.atomic.AtomicBoolean(true)
         suspend fun processBatch(batch: List<NetworkFile>) {
@@ -101,24 +104,26 @@ class CloudMetadataRepository(
             warm.forEach { discovered.add(revision(it)) }
             // Repair legacy 'complete' trees before a large warm metadata queue can delay indexing.
             // Cached rows remain available to the UI throughout this one-time validation.
-            if (!revalidateTree) submit(warm)
+            if (!revalidateTree && !force) submit(warm)
             CloudTrace.event("storage.warm", connection.id, detail = "cachedVideos=${warm.size}")
-            val rootIndex = dao.getFolder(connection.id, "/")
-            if (!force && !revalidateTree && !validateDirectories && rootIndex?.scanComplete == true && app.gyrolet.mpvrx.domain.cloud.isCloudDirectoryFresh(rootIndex.updatedAt)) {
+            if (reuseCloudTree(force, indexMatches = !revalidateTree, hasRootListing = dao.getDirectoryState(connection.id, "/") != null)) {
               fileCount = persisted.size
-              CloudTrace.event("storage.index.skip", connection.id, detail = "reason=fresh_persistent_tree videos=${warm.size}")
+              directories.finish(true)
+              CloudTrace.event("storage.index.skip", connection.id, detail = "reason=persistent_tree videos=${warm.size}")
               return@enumerate true
             }
-            val complete = scanFolders(connection, listOf("/"), network, forceRefresh = force || revalidateTree,
-              bypassCache = force || revalidateTree || validateDirectories || rootIndex?.scanComplete == false) { listed ->
+            // Initial indexing and explicit refresh both check all descendants, even if
+            // the parent listing looks unchanged.
+            val complete = scanFolders(connection, listOf("/"), network, refreshedPath) { listed ->
               val videos = listed.filter { video(it) && discovered.add(revision(it)) }
               submit(videos)
             }
+            if (complete) indexVersions.edit().putString(indexKey, indexIdentity).apply()
+            directories.finish(complete)
             val files = cachedFilesBelow(connection.id, "/")
             fileCount = files.size
-            if (complete) indexVersions.edit().putString(indexKey, indexIdentity).apply()
             // Retain offline cached work for directories whose refreshed listing failed.
-            submit(files.filter { video(it) && (revalidateTree || discovered.add(revision(it))) })
+            submit(files.filter { video(it) && (revalidateTree || force || discovered.add(revision(it))) })
             CloudTrace.event("storage.enumerated", connection.id, detail = "files=$fileCount complete=$complete streaming=true")
             complete
           },
@@ -138,7 +143,6 @@ class CloudMetadataRepository(
           )
         }
         CloudTrace.event("storage.finished", connection.id, detail = "directoriesComplete=$enumerationComplete metadataComplete=${metadataComplete.get()} files=$fileCount retries=$retry")
-        if (enumerationComplete) storageScans[connection.id]?.takeIf { it.job == currentCoroutineContext()[kotlinx.coroutines.Job] }?.completedAt = System.currentTimeMillis()
         android.util.Log.d("CloudBatch", "storage complete connection=${connection.id} files=$fileCount enumerationComplete=$enumerationComplete")
       } catch (cancelled: CancellationException) {
         CloudTrace.event("storage.cancelled", connection.id)
@@ -148,17 +152,20 @@ class CloudMetadataRepository(
         android.util.Log.w("CloudBatch", "Storage scan failed; retaining cache", error)
       }
     }
-    storageScans[connection.id] = StorageScan(revision, job,
-      validatesDirectories = force || revalidateTree || validateDirectories)
+    job.invokeOnCompletion { cause ->
+      if (cause is CancellationException) directories.result.cancel(cause)
+      else directories.result.complete(false)
+    }
+    storageScans[connection.id] = StorageScan(revision, job, directories)
     job.start()
+    return directories.result
   }
 
   fun cancelStorage(connectionId: Long) { storageScans.remove(connectionId)?.job?.cancel() }
 
-  suspend fun cachedDirectory(connectionId: Long, rawPath: String, freshOnly: Boolean = false): List<NetworkFile>? = withContext(Dispatchers.IO) {
+  internal suspend fun cachedDirectory(connectionId: Long, rawPath: String): List<NetworkFile>? = withContext(Dispatchers.IO) {
     val path = NetworkPath.from(rawPath).value
-    val state = dao.getDirectoryState(connectionId, path) ?: return@withContext null
-    if (freshOnly && !app.gyrolet.mpvrx.domain.cloud.isCloudDirectoryFresh(state.scannedAt)) return@withContext null
+    if (dao.getDirectoryState(connectionId, path) == null) return@withContext null
     dao.getDirectory(connectionId, path).map {
       NetworkFile(it.name, it.path, it.size, it.isDirectory, it.lastModified, it.mimeType)
     }
@@ -170,12 +177,12 @@ class CloudMetadataRepository(
       CloudDirectoryItemEntity(connectionId, path, NetworkPath.from(it.path).value,
         it.name, it.size, it.lastModified, it.isDirectory, it.mimeType)
     }
-    val changed = dao.getDirectory(connectionId, path).toSet() != items.toSet()
+    val changed = !fromScan && dao.getDirectory(connectionId, path).toSet() != items.toSet()
     dao.replaceDirectory(
       CloudDirectoryStateEntity(connectionId, path, System.currentTimeMillis()),
       items,
     )
-    if (changed && !fromScan) {
+    if (changed) {
       cancelStorage(connectionId)
       CloudTrace.event("directory.changed", connectionId, path, "items=${items.size} scanInvalidated=true")
     }
@@ -258,22 +265,22 @@ class CloudMetadataRepository(
     enrichVideos(connectionId, resolved)
   }
 
-  suspend fun scanFolders(connection: NetworkConnection, paths: List<String>, network: NetworkRepository, forceRefresh: Boolean = false,
-    bypassCache: Boolean = forceRefresh,
-    onListed: suspend (List<NetworkFile>) -> Unit = {}): Boolean {
+  private suspend fun scanFolders(connection: NetworkConnection, paths: List<String>, network: NetworkRepository,
+    refreshedPath: String?, onListed: suspend (List<NetworkFile>) -> Unit): Boolean {
     val scanner = app.gyrolet.mpvrx.domain.cloud.CloudFolderScanner(connection.id, { path ->
       val current = network.getConnectionById(connection.id)
       if (current == null || current.isDeleted || current.copy(lastConnected = 0, name = "", autoConnect = false) !=
         connection.copy(lastConnected = 0, name = "", autoConnect = false)) throw CancellationException("Storage settings changed")
-      if (!bypassCache) {
-        cachedDirectory(connection.id, path, freshOnly = true)?.let { cached ->
-          CloudTrace.event("directory.cache", connection.id, path, "items=${cached.size} fresh=true")
+      // Only the visible directory fetched from the server by this same request can be reused.
+      if (path == refreshedPath) {
+        cachedDirectory(connection.id, path)?.let { cached ->
+          CloudTrace.event("directory.already_refreshed", connection.id, path, "items=${cached.size}")
           onListed(cached)
           return@CloudFolderScanner Result.success(cached)
         }
       }
-      CloudTrace.event("directory.begin", connection.id, path, "forceRefresh=$forceRefresh bypassCache=$bypassCache")
-      network.listFiles(connection, path, forceRefresh = forceRefresh).also { result ->
+      CloudTrace.event("directory.begin", connection.id, path, "forceRefresh=true bypassCache=true")
+      network.listFiles(connection, path, forceRefresh = true).also { result ->
         CloudTrace.event("directory.result", connection.id, path,
           "success=${result.isSuccess} items=${result.getOrNull()?.size ?: 0} error=${result.exceptionOrNull()?.javaClass?.simpleName ?: "none"}")
         currentCoroutineContext().ensureActive()
@@ -282,6 +289,9 @@ class CloudMetadataRepository(
     }, {
       dao.putScannedFolder(it)
       CloudTrace.event("folder.summary", connection.id, it.path, "videos=${it.videoCount} complete=${it.scanComplete} empty=${it.scanComplete && it.videoCount == 0}")
+    }, parallelism = when (connection.protocol) {
+      NetworkProtocol.WEBDAV, NetworkProtocol.OPENLIST -> 4
+      else -> 1
     })
     val complete = paths.map { scanner.scan(it).scanComplete }.all { it }
     // Each visited directory already has its persisted duration sum. Only ancestors outside

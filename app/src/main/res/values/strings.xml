@@ -3027,6 +3027,7 @@
   <string name="anime_refresh">Refresh</string>
   <string name="anime_unmatched">Awaiting match</string>
   <string name="anime_index_loading">No indexed videos yet. Folder scanning runs in the background.</string>
+  <string name="anime_scan_incomplete">Some folders could not be refreshed. Pull down to retry.</string>
   <string name="anime_attribution">Metadata: Bangumi · Title aliases: bangumi-data (CC BY 4.0), AniList</string>
   <string name="anime_match_edit">Correct match</string>
   <string name="anime_browse_files">Browse files</string>

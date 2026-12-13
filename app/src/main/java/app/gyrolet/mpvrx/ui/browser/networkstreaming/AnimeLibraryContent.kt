@@ -8,6 +8,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -217,9 +219,12 @@ internal fun AnimeLibraryContent(
   var recommendedKey by rememberSaveable(connection.id, currentPath) { mutableStateOf<String?>(null) }
 
   val pullRefreshState = rememberPullToRefreshState()
-  if (detailKey == null && visible.isNotEmpty()) PullToRefreshBox(
+  PullToRefreshBox(
     isRefreshing = isRefreshing,
-    onRefresh = { onRefresh(); anime.schedule(connection.id, allFiles, retryUnmatched = true) },
+    onRefresh = {
+      onRefresh()
+      if (detailKey == null && allFiles.isNotEmpty()) anime.schedule(connection.id, allFiles, retryUnmatched = true)
+    },
     state = pullRefreshState,
     indicator = {
       PullToRefreshDefaults.Indicator(
@@ -230,6 +235,7 @@ internal fun AnimeLibraryContent(
     },
     modifier = modifier.fillMaxSize(),
   ) {
+  if (detailKey == null && visible.isNotEmpty()) {
   val recommendationPool = remember(visible, catalog) {
     visible.filter { catalog.subjects[catalog.folders[it.key]?.subjectId]?.libraryCover?.isNotBlank() == true }
       .ifEmpty { visible }
@@ -672,7 +678,8 @@ internal fun AnimeLibraryContent(
   }
   }
   if (detailKey == null && visible.isEmpty()) Column(
-    modifier.padding(start = 24.dp, top = topContentPadding + 24.dp, end = 24.dp, bottom = 24.dp),
+    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+      .padding(start = 24.dp, top = topContentPadding + 24.dp, end = 24.dp, bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     val readingCache = !snapshot.loaded || (snapshot.groups.isNotEmpty() && searchQuery.isBlank())
@@ -701,7 +708,7 @@ internal fun AnimeLibraryContent(
 
       LazyColumn(
         state = resolvedDetailListState,
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 40.dp),
       ) {
         item(key = "anime-detail-hero") {
@@ -932,6 +939,7 @@ internal fun AnimeLibraryContent(
         }
 
       }
+  }
   }
 
 }

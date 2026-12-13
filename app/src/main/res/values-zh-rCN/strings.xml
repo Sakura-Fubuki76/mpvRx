@@ -2553,6 +2553,7 @@
   <string name="anime_refresh">刷新</string>
   <string name="anime_unmatched">待匹配</string>
   <string name="anime_index_loading">暂无已索引视频，目录扫描会在后台继续。</string>
+  <string name="anime_scan_incomplete">部分目录刷新失败，可下拉重试。</string>
   <string name="anime_attribution">元数据：Bangumi · 名称别名：bangumi-data（CC BY 4.0）、AniList</string>
   <string name="anime_match_edit">修正匹配</string>
   <string name="anime_browse_files">浏览文件</string>

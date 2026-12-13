@@ -2,6 +2,7 @@ package app.gyrolet.mpvrx.domain.cloud
 
 import app.gyrolet.mpvrx.database.entities.CloudFolderMetadataEntity
 import app.gyrolet.mpvrx.domain.network.NetworkFile
+import app.gyrolet.mpvrx.domain.network.NetworkProtocol
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertFalse
@@ -9,25 +10,45 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CloudDirectoryCachePolicyTest {
-  @Test fun persistedTimestampSurvivesRestartWithoutRenewingAge() {
-    val scannedAt = 1_000_000L
-    assertTrue(isCloudDirectoryFresh(scannedAt, scannedAt + 29 * 60_000L))
-    assertFalse(isCloudDirectoryFresh(scannedAt, scannedAt + 30 * 60_000L))
+  @Test fun existingDirectoryIsReusableUntilExplicitRefresh() {
+    for (protocol in listOf(NetworkProtocol.WEBDAV, NetworkProtocol.OPENLIST)) {
+      assertTrue(reuseCloudDirectory(protocol, force = false))
+      assertFalse(reuseCloudDirectory(protocol, force = true))
+    }
+    assertFalse(reuseCloudDirectory(NetworkProtocol.DLNA, force = false))
   }
 
-  @Test fun missingOrFutureTimestampRequiresRefresh() {
-    assertFalse(isCloudDirectoryFresh(0, 1_000_000L))
-    assertFalse(isCloudDirectoryFresh(-1, 1_000_000L))
-    assertFalse(isCloudDirectoryFresh(1_000_001L, 1_000_000L))
+  @Test fun manualRefreshAlwaysRechecksTheWholeTree() {
+    assertTrue(reuseCloudTree(force = false, indexMatches = true, hasRootListing = true))
+    assertFalse(reuseCloudTree(force = true, indexMatches = true, hasRootListing = true))
   }
+
+  @Test fun initialIndexChangedStorageOrClearedCacheMustBeScanned() {
+    assertFalse(reuseCloudTree(force = false, indexMatches = false, hasRootListing = false))
+    assertFalse(reuseCloudTree(force = false, indexMatches = false, hasRootListing = true))
+    assertFalse(reuseCloudTree(force = false, indexMatches = true, hasRootListing = false))
+  }
+
+  @Test fun reuseOngoingAndSuccessfulWalksButAllowRetryAfterFailure() {
+    val scan = CloudDirectoryValidation()
+    assertTrue(scan.canReuse())
+    scan.finish(true)
+    assertTrue(scan.canReuse())
+    val partial = CloudDirectoryValidation()
+    partial.finish(false)
+    assertFalse(partial.canReuse())
+    val cancelled = CloudDirectoryValidation()
+    cancelled.result.cancel()
+    assertFalse(cancelled.canReuse())
+  }
+
   private val folder = NetworkFile("series", "/series", 0, true)
   private val summary = CloudFolderMetadataEntity(1, "/series", 360_000, 4096, 12, 2, true, 1_000_000)
 
-  @Test fun daysOldSummaryIsDisplayableEvenThoughRevalidationIsDue() {
+  @Test fun savedSummaryRemainsDisplayableRegardlessOfAge() {
     val now = System.currentTimeMillis()
-    for (ageInDays in listOf(1L, 3L, 30L)) {
+    for (ageInDays in listOf(1L, 7L, 30L, 365L)) {
       val persisted = summary.copy(updatedAt = now - ageInDays * 24 * 60 * 60_000L)
-      assertFalse(isCloudDirectoryFresh(persisted.updatedAt, now))
       val displayed = folder.withCloudFolderSummary(persisted)
       assertTrue(displayed.folderScanComplete)
       assertEquals(12, displayed.videoCount)

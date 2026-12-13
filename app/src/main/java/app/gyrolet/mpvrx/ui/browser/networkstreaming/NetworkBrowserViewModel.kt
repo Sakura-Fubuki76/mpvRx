@@ -20,6 +20,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import app.gyrolet.mpvrx.database.repository.PlaylistRepository
 import app.gyrolet.mpvrx.domain.cloud.withCloudFolderSummary
+import app.gyrolet.mpvrx.domain.cloud.reuseCloudDirectory
 import app.gyrolet.mpvrx.domain.network.DlnaPath
 import app.gyrolet.mpvrx.domain.network.NetworkConnection
 import app.gyrolet.mpvrx.domain.network.NetworkFile
@@ -116,6 +117,8 @@ class NetworkBrowserViewModel(
 
   private val _isLoading = MutableStateFlow(false)
   val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+  private val _refreshingAnime = MutableStateFlow(false)
+  val refreshingAnime = _refreshingAnime.asStateFlow()
 
   private val _error = MutableStateFlow<String?>(null)
   val error: StateFlow<String?> = _error.asStateFlow()
@@ -126,7 +129,7 @@ class NetworkBrowserViewModel(
   /**
    * Load files in the current directory
    */
-  private fun scheduleThumbnails(connection: NetworkConnection, files: List<NetworkFile>, forceStorageScan: Boolean = false) {
+  private fun scheduleThumbnails(connection: NetworkConnection, files: List<NetworkFile>) {
     thumbnailBatch?.cancel()
     thumbnailBatch = viewModelScope.launch {
       kotlinx.coroutines.flow.combine(
@@ -136,8 +139,7 @@ class NetworkBrowserViewModel(
       ) { cloud, network, video -> (cloud || network) && video }
         .collectLatest { enabled ->
           Log.d("CloudBatch", "directory connection=${connection.id} files=${files.size} enabled=$enabled")
-          cloudMetadata.scanStorage(connection, repository, enabled,
-            "true|true", force = forceStorageScan, validateDirectories = false)
+          cloudMetadata.scanStorage(connection, repository, enabled, "true|true")
           cloudMetadata.cacheMissingMetadata(connection, files,
             app.gyrolet.mpvrx.domain.cloud.MetadataRequestPriority.FOREGROUND, enabled)
 
@@ -153,9 +155,15 @@ class NetworkBrowserViewModel(
   var animeScrollIndex: Int = 0
   var animeScrollOffset: Int = 0
 
-  fun loadFiles(forceStorageScan: Boolean = false) {
+  suspend fun refreshFiles() {
+    loadFiles(forceStorageScan = true)
+    directoryJob?.join()
+  }
+
+  fun loadFiles(forceStorageScan: Boolean = false, showAnimeLibrary: Boolean = false) {
+    if (showAnimeLibrary && forceStorageScan && _refreshingAnime.value) return
     app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("browse.load", connectionId, currentPath, "force=$forceStorageScan")
-    if (forceStorageScan) cloudMetadata.cancelStorage(connectionId)
+    if (forceStorageScan && !showAnimeLibrary) cloudMetadata.cancelStorage(connectionId)
     thumbnailBatch?.cancel()
     folderScan?.cancel()
     directoryJob?.cancel()
@@ -164,6 +172,7 @@ class NetworkBrowserViewModel(
     val generation = ++loadGeneration
     val request = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
       _isLoading.value = true
+      _refreshingAnime.value = showAnimeLibrary && forceStorageScan
       _error.value = null
       var hasCachedListing = false
 
@@ -173,6 +182,19 @@ class NetworkBrowserViewModel(
             ?: throw Exception("Connection not found")
         _connection.value = connection
         if (!connection.isAnime) getKoin().get<app.gyrolet.mpvrx.repository.AnimeRepository>().stop(connectionId)
+
+        val isCloud = connection.protocol == NetworkProtocol.WEBDAV || connection.protocol == NetworkProtocol.OPENLIST
+        if (showAnimeLibrary && connection.isAnime && isCloud) {
+          // The library observes Room directly. Start one root walk without first listing the
+          // visible directory or waiting for a thumbnail preference emission.
+          val scan = cloudMetadata.scanStorage(connection, repository,
+            appearance.networkThumbnailsEnabled() && browserPreferences.showVideoThumbnails.get(),
+            "true|true", force = forceStorageScan)
+          if (scan?.await() != true && generation == loadGeneration) {
+            _error.value = application.getString(app.gyrolet.mpvrx.R.string.anime_scan_incomplete)
+          }
+          return@launch
+        }
 
         suspend fun publish(fileList: List<NetworkFile>, startWork: Boolean = true) {
           if (generation != loadGeneration) return
@@ -205,25 +227,32 @@ class NetworkBrowserViewModel(
               }
             }
           }
-          if (startWork) scheduleThumbnails(connection, sorted, forceStorageScan)
+          if (startWork) scheduleThumbnails(connection, sorted)
         }
 
         val cached = if (connection.protocol == NetworkProtocol.DLNA) null else cloudMetadata.cachedDirectory(connectionId, currentPath)
         if (cached != null) {
-          publish(cached, startWork = !forceStorageScan)
+          val reuse = reuseCloudDirectory(connection.protocol, forceStorageScan)
+          publish(cached, startWork = reuse)
           hasCachedListing = true
           // A cached listing, including an empty directory, is immediately usable.
           _isLoading.value = false
-          app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("browse.cache", connectionId, currentPath, "items=${cached.size}")
+          app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("browse.cache", connectionId, currentPath, "items=${cached.size} reuse=$reuse")
+          if (reuse) return@launch
         }
 
         repository
-          .listFiles(connection, currentPath, forceRefresh = forceStorageScan)
+          .listFiles(connection, currentPath, forceRefresh = forceStorageScan || isCloud)
           .onSuccess { fileList ->
             coroutineContext.ensureActive()
             if (generation == loadGeneration) {
               if (connection.protocol != NetworkProtocol.DLNA) {
                 cloudMetadata.saveDirectory(connectionId, currentPath, fileList)
+                if (isCloud) {
+                  cloudMetadata.scanStorage(connection, repository,
+                    appearance.networkThumbnailsEnabled() && browserPreferences.showVideoThumbnails.get(),
+                    "true|true", force = forceStorageScan, refreshedPath = NetworkPath.from(currentPath).value)
+                }
               }
               publish(fileList)
 
@@ -244,7 +273,10 @@ class NetworkBrowserViewModel(
         if (!hasCachedListing) _files.value = emptyList()
         _error.value = e.message ?: "Unknown error"
       } finally {
-        if (generation == loadGeneration) _isLoading.value = false
+        if (generation == loadGeneration) {
+          _isLoading.value = false
+          _refreshingAnime.value = false
+        }
       }
     }
     directoryJob = request
@@ -302,6 +334,7 @@ class NetworkBrowserViewModel(
     folderScan?.cancel()
     searchJob?.cancel()
     _isLoading.value = false
+    _refreshingAnime.value = false
   }
 
   /**
