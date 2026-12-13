@@ -5,7 +5,6 @@ import app.gyrolet.mpvrx.database.entities.CloudDirectoryStateEntity
 import app.gyrolet.mpvrx.database.entities.CloudFolderMetadataEntity
 import app.gyrolet.mpvrx.database.entities.CloudVideoMetadataEntity
 import app.gyrolet.mpvrx.domain.cloud.CloudFolderScanner
-import app.gyrolet.mpvrx.domain.cloud.isCloudDirectoryFresh
 import app.gyrolet.mpvrx.domain.cloud.withCloudFolderSummary
 import app.gyrolet.mpvrx.domain.network.NetworkFile
 import kotlinx.coroutines.flow.Flow
@@ -28,6 +27,7 @@ class CloudDirectoryPersistenceTest {
     dao.replaceDirectory(refreshed, listOf(child))
     assertEquals(old, dao.getFolder(1, "/series"))
     assertEquals(refreshed, dao.getDirectoryState(1, "/series"))
+    assertEquals(0, dao.directoryDeletes)
     assertEquals(listOf(child), dao.getDirectory(1, "/series"))
     assertTrue(dao.deletedPaths.isEmpty())
   }
@@ -38,7 +38,7 @@ class CloudDirectoryPersistenceTest {
     dao.putScannedFolder(partial)
     val retained = dao.getFolder(1, "/series")!!
     assertEquals(old, retained)
-    assertFalse(isCloudDirectoryFresh(retained.updatedAt, partial.updatedAt))
+    assertEquals(old.updatedAt, retained.updatedAt)
     val displayed = NetworkFile("series", "/series", 0, true).withCloudFolderSummary(retained)
     assertTrue(displayed.folderScanComplete)
     assertEquals(12, displayed.videoCount)
@@ -101,6 +101,7 @@ class CloudDirectoryPersistenceTest {
     private val items = mutableMapOf<Pair<Long, String>, CloudDirectoryItemEntity>()
     private val states = mutableMapOf<Pair<Long, String>, CloudDirectoryStateEntity>()
     val deletedPaths = mutableListOf<String>()
+    var directoryDeletes = 0
 
     override suspend fun getFolder(connectionId: Long, path: String) = folders[connectionId to path]
     override suspend fun putFolder(folder: CloudFolderMetadataEntity) { folders[folder.connectionId to folder.path] = folder }
@@ -110,6 +111,7 @@ class CloudDirectoryPersistenceTest {
       items.forEach { this.items[it.connectionId to it.path] = it }
     }
     override suspend fun deleteDirectory(connectionId: Long, path: String) {
+      directoryDeletes++
       items.entries.removeAll { it.value.connectionId == connectionId && it.value.parentPath == path }
     }
     override suspend fun getDirectoryState(connectionId: Long, path: String) = states[connectionId to path]

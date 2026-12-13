@@ -103,9 +103,14 @@ abstract class CloudMetadataDao {
   @Transaction
   open suspend fun replaceDirectory(state: CloudDirectoryStateEntity, items: List<CloudDirectoryItemEntity>) {
     val previous = getDirectory(state.connectionId, state.path)
-    if (previous.toSet() != items.toSet()) invalidateFolderAncestors(state.connectionId, state.path)
+    // Avoid invalidating every library observer for each unchanged directory in a tree walk.
+    if (previous.toSet() == items.toSet()) {
+      putState(state)
+      return
+    }
+    invalidateFolderAncestors(state.connectionId, state.path)
     val retained = items.map { it.path }.toSet()
-    getDirectory(state.connectionId, state.path).filter { it.path !in retained }.forEach {
+    previous.filter { it.path !in retained }.forEach {
       deleteVideoSubtree(state.connectionId, it.path)
       deleteItemSubtree(state.connectionId, it.path)
       deleteStateSubtree(state.connectionId, it.path)
