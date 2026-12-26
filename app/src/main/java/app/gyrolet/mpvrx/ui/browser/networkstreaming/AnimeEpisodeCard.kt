@@ -6,7 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,13 +22,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.database.entities.PlaybackStateEntity
 import app.gyrolet.mpvrx.domain.network.NetworkConnection
 import app.gyrolet.mpvrx.domain.network.NetworkFile
 import app.gyrolet.mpvrx.domain.thumbnail.ThumbnailRepository
+import app.gyrolet.mpvrx.presentation.components.AppDropdownMenu
+import app.gyrolet.mpvrx.presentation.components.AppDropdownMenuItem
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +101,8 @@ internal fun AnimeEpisodeCard(
   showDuration: Boolean,
   watchedThreshold: Int,
   onClick: () -> Unit,
+  onToggleWatched: ((Boolean) -> Unit)? = null,
+  onMarkUpToHereWatched: (() -> Unit)? = null,
   modifier: Modifier = Modifier,
 ) {
   val thumbnailRepository = koinInject<ThumbnailRepository>()
@@ -184,12 +190,22 @@ internal fun AnimeEpisodeCard(
 
   val onSurface = MaterialTheme.colorScheme.onSurface
   val thumbShape = RoundedCornerShape(14.dp)
+  var menuExpanded by remember { mutableStateOf(false) }
+  val hasMenu = onToggleWatched != null || onMarkUpToHereWatched != null
 
+  Box(modifier = modifier) {
   Column(
-    modifier = modifier
+    modifier = Modifier
       .width(176.dp)
       .clip(RoundedCornerShape(14.dp))
-      .clickable(onClick = onClick)
+      .combinedClickable(
+        onClick = onClick,
+        onLongClick = if (hasMenu) {
+          { menuExpanded = true }
+        } else {
+          null
+        },
+      )
       .padding(bottom = 4.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
@@ -315,5 +331,58 @@ internal fun AnimeEpisodeCard(
         softWrap = false,
       )
     }
+  }
+  if (hasMenu) {
+    val itemCount = (if (onToggleWatched != null) 1 else 0) + (if (onMarkUpToHereWatched != null) 1 else 0)
+    AppDropdownMenu(
+      expanded = menuExpanded,
+      onDismissRequest = { menuExpanded = false },
+    ) {
+      var idx = 0
+      onToggleWatched?.let { toggle ->
+        val nextWatched = !isWatched
+        AppDropdownMenuItem(
+          text = {
+            Text(
+              stringResource(
+                if (nextWatched) R.string.anime_mark_episode_watched else R.string.anime_mark_episode_unwatched,
+              ),
+            )
+          },
+          leadingIcon = {
+            Icon(
+              imageVector = if (nextWatched) Icons.RoundedFilled.Check else Icons.RoundedFilled.Refresh,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+          },
+          index = idx++,
+          itemCount = itemCount,
+          onClick = {
+            menuExpanded = false
+            toggle(nextWatched)
+          },
+        )
+      }
+      onMarkUpToHereWatched?.let { markUpTo ->
+        AppDropdownMenuItem(
+          text = { Text(stringResource(R.string.anime_mark_up_to_here_watched)) },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.RoundedFilled.CheckCircle,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+          },
+          index = idx,
+          itemCount = itemCount,
+          onClick = {
+            menuExpanded = false
+            markUpTo()
+          },
+        )
+      }
+    }
+  }
   }
 }

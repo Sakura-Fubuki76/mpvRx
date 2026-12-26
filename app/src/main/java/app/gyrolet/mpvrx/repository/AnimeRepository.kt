@@ -42,6 +42,8 @@ class AnimeRepository(private val dao: AnimeDao, private val recentDao: app.gyro
   private val searchFile = java.io.File(context.filesDir, "anime/bangumi-search.json")
   private val searchLock = Mutex()
   private var searchCache: MutableMap<String, JsonElement>? = null
+  private var searchCacheDirty = false
+  private var searchFlushJob: Job? = null
   private val titleResolver = AnimeTitleResolver(http, java.io.File(context.filesDir, "anime/anilist-native.json"))
   private val scheduledRevisions = java.util.concurrent.ConcurrentHashMap<Long, Pair<Int, Long>>()
   private val datasetLock = Mutex()
@@ -245,6 +247,7 @@ class AnimeRepository(private val dao: AnimeDao, private val recentDao: app.gyro
         }
       }
       reconcileSourceOffsets(id, groups, saved)
+      flushSearchCacheNow()
       publishProgress(id, AnimeMatchProgress(completed = work.size, total = work.size))
     }.also { job ->
       job.invokeOnCompletion {
@@ -430,11 +433,40 @@ class AnimeRepository(private val dao: AnimeDao, private val recentDao: app.gyro
       }.toString()
       val data = request("/v0/search/subjects?limit=12", body)["data"]?.jsonArray ?: JsonArray(emptyList())
       rows[key] = buildJsonObject { put("updatedAt", now); put("data", data) }
-      searchFile.parentFile?.mkdirs()
-      val temp = java.io.File(searchFile.parentFile, "bangumi-search.tmp")
-      temp.writeText(JsonObject(rows).toString())
-      java.nio.file.Files.move(temp.toPath(), searchFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      searchCacheDirty = true
+      scheduleSearchCacheFlush()
       data.map { decodeSubject(it.jsonObject) }
+    }
+  }
+
+  private fun scheduleSearchCacheFlush() {
+    if (searchFlushJob?.isActive == true) return
+    searchFlushJob = scope.launch {
+      delay(3_000L)
+      flushSearchCacheNow()
+    }
+  }
+
+  private suspend fun flushSearchCacheNow() {
+    val snapshot = searchLock.withLock {
+      val rows = searchCache ?: return@withLock null
+      if (!searchCacheDirty) return@withLock null
+      val now = System.currentTimeMillis()
+      rows.entries.removeIf { (_, value) ->
+        val obj = value as? JsonObject ?: return@removeIf true
+        val ttl = if (obj["data"]?.jsonArray.orEmpty().isEmpty()) 24 * 60 * 60_000L else 7 * 24 * 60 * 60_000L
+        now - obj.long("updatedAt") >= ttl
+      }
+      searchCacheDirty = false
+      JsonObject(rows.toMap()).toString()
+    } ?: return
+    withContext(Dispatchers.IO) {
+      runCatching {
+        searchFile.parentFile?.mkdirs()
+        val temp = java.io.File(searchFile.parentFile, "bangumi-search.tmp")
+        temp.writeText(snapshot)
+        java.nio.file.Files.move(temp.toPath(), searchFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      }
     }
   }
 
@@ -447,6 +479,14 @@ class AnimeRepository(private val dao: AnimeDao, private val recentDao: app.gyro
   /** Only enrich the opened work; successful credits survive restarts in the same Room payload. */
   fun scheduleCredits(id: Long) { scope.launch { ensureCredits(id) } }
 
+  /** Force-refresh metadata, episodes, credits, and artwork for a single anime subject. */
+  suspend fun refreshSubject(id: Long): AnimeSubject {
+    val refreshed = subject(id, forceRefresh = true)
+    ensureCredits(id, forceRefresh = true)
+    scheduleArtwork(id, forceRefresh = true)
+    return refreshed
+  }
+
   fun scheduleLibraryArtwork(ids: List<Long>) {
     libraryArtworkJob?.cancel()
     libraryArtworkJob = scope.launch {
@@ -457,9 +497,13 @@ class AnimeRepository(private val dao: AnimeDao, private val recentDao: app.gyro
     }
   }
 
-  fun scheduleArtwork(id: Long) {
+  fun scheduleArtwork(id: Long, forceRefresh: Boolean = false) {
     val credential = preferences.tmdbArtworkToken.get().trim().ifBlank { preferences.tmdbArtworkApiKey.get().trim() }
     if (credential.isBlank()) return
+    if (forceRefresh) {
+      artworkAttempts.remove(id to credential.hashCode())
+      artworkJobs.remove(id)?.cancel()
+    }
     val job = scope.launch(start = CoroutineStart.LAZY) {
       artworkSlots.withPermit {
         val lock = subjectLocks.getOrPut(id) { Mutex() }
@@ -468,9 +512,9 @@ class AnimeRepository(private val dao: AnimeDao, private val recentDao: app.gyro
           val item = json.decodeFromString<AnimeSubject>(cached.payload)
           val now = System.currentTimeMillis()
           val ttl = if (item.artworkBinding != null) 30L * 24 * 60 * 60_000 else 24 * 60 * 60_000L
-          if (item.artworkSchemaVersion == 6 && now - item.artworkFetchedAt < ttl) return@withLock null
+          if (!forceRefresh && item.artworkSchemaVersion == 6 && now - item.artworkFetchedAt < ttl) return@withLock null
           val attempt = id to credential.hashCode()
-          if (now - (artworkAttempts[attempt] ?: 0) < 5 * 60_000L) return@withLock null
+          if (!forceRefresh && now - (artworkAttempts[attempt] ?: 0) < 5 * 60_000L) return@withLock null
           artworkAttempts[attempt] = now
           item
         } ?: return@launch
@@ -589,12 +633,12 @@ class AnimeRepository(private val dao: AnimeDao, private val recentDao: app.gyro
     }
   }
 
-  private suspend fun ensureCredits(id: Long) = withContext(Dispatchers.IO) {
+  private suspend fun ensureCredits(id: Long, forceRefresh: Boolean = false) = withContext(Dispatchers.IO) {
     subjectLocks.getOrPut(id) { Mutex() }.withLock {
       val now = System.currentTimeMillis()
       val cached = dao.getSubject(id) ?: return@withLock
       val item = json.decodeFromString<AnimeSubject>(cached.payload)
-      if (now - item.creditsFetchedAt < 7 * 24 * 60 * 60_000L || now - (creditAttempts[id] ?: 0) < 5 * 60_000L) return@withLock
+      if (!forceRefresh && (now - item.creditsFetchedAt < 7 * 24 * 60 * 60_000L || now - (creditAttempts[id] ?: 0) < 5 * 60_000L)) return@withLock
       creditAttempts[id] = now
       try {
         val cast = decodeAnimeCast(requestJson("/v0/subjects/$id/characters").jsonArray)
@@ -651,18 +695,22 @@ class AnimeRepository(private val dao: AnimeDao, private val recentDao: app.gyro
   private suspend fun request(path: String, body: String? = null): JsonObject = requestJson(path, body).jsonObject
   private suspend fun requestJson(path: String, body: String? = null): JsonElement = withContext(Dispatchers.IO) {
     requests.withLock {
-      currentCoroutineContext().ensureActive()
-      delay(400)
-      val request = Request.Builder().url("https://api.bgm.tv$path")
-        .header("User-Agent", "Sakura-Fubuki76/mpvRx/2.7.3 (https://github.com/Sakura-Fubuki76/mpvRx)")
-        .apply { if (body != null) post(body.toRequestBody("application/json".toMediaType())) }.build()
-      http.newCall(request).execute().use { response ->
-        if (response.code == 429) {
-          delay((response.header("Retry-After")?.toLongOrNull() ?: 30).coerceIn(1, 60) * 1000)
+      for (attempt in 0..1) {
+        currentCoroutineContext().ensureActive()
+        delay(400)
+        val request = Request.Builder().url("https://api.bgm.tv$path")
+          .header("User-Agent", "Sakura-Fubuki76/mpvRx/2.7.3 (https://github.com/Sakura-Fubuki76/mpvRx)")
+          .apply { if (body != null) post(body.toRequestBody("application/json".toMediaType())) }.build()
+        http.newCall(request).appAwaitResponse().use { response ->
+          if (response.code == 429 && attempt == 0) {
+            delay((response.header("Retry-After")?.toLongOrNull() ?: 30).coerceIn(1, 60) * 1000)
+          } else {
+            check(response.isSuccessful) { "Bangumi HTTP ${response.code}" }
+            return@withLock json.parseToJsonElement(response.body?.string() ?: error("Empty response"))
+          }
         }
-        check(response.isSuccessful) { "Bangumi HTTP ${response.code}" }
-        json.parseToJsonElement(response.body?.string() ?: error("Empty response"))
       }
+      error("Bangumi HTTP 429")
     }
   }
 

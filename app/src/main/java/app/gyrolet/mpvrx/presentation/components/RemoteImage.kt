@@ -12,7 +12,9 @@ package app.gyrolet.mpvrx.presentation.components
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.compose.animation.core.Animatable
@@ -27,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -51,6 +54,7 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 
 @Composable
 fun RemoteImage(
@@ -102,8 +106,22 @@ fun RemoteImage(
       alignment = alignment,
       alpha = alpha * appear.value,
       colorFilter = colorFilter,
+      filterQuality = FilterQuality.Medium,
     )
   }
+}
+
+internal fun scaledImageDimensions(
+  width: Int,
+  height: Int,
+  maxDimension: Int,
+): Pair<Int, Int> {
+  if (width <= 0 || height <= 0 || maxDimension <= 0) return width to height
+  val longest = maxOf(width, height)
+  if (longest <= maxDimension) return width to height
+  val scale = maxDimension.toDouble() / longest.toDouble()
+  return (width * scale).roundToInt().coerceAtLeast(1) to
+    (height * scale).roundToInt().coerceAtLeast(1)
 }
 
 internal object RemoteImageLoader {
@@ -111,7 +129,7 @@ internal object RemoteImageLoader {
   private const val CACHE_DIRECTORY = "remote_images"
   private const val FAILURE_RETRY_MS = 30_000L
   private const val MAX_DISK_CACHE_BYTES = 128L * 1024L * 1024L
-  private val dimensionTiers = intArrayOf(128, 256, 512, MAX_IMAGE_DIMENSION)
+  private val dimensionTiers = intArrayOf(128, 256, 512, 800, MAX_IMAGE_DIMENSION)
 
   private data class ImageKey(
     val url: String,
@@ -122,7 +140,7 @@ internal object RemoteImageLoader {
   private val inFlight = ConcurrentHashMap<ImageKey, Deferred<Bitmap?>>()
   private val inFlightDownloads = ConcurrentHashMap<String, Deferred<File?>>()
   private val failedAt = LruCache<String, Long>(256)
-  private val memoryCache = BitmapMemoryCache<ImageKey>(heapDivisor = 32, maxSizeMiB = 16)
+  private val memoryCache = BitmapMemoryCache<ImageKey>(heapDivisor = 4, maxSizeMiB = 128)
   private val decodeSemaphore by lazy { Semaphore(if (DevicePerformance.isLowEnd) 1 else 2) }
   private val transferSemaphore = Semaphore(3)
   private val downloadsSinceMaintenance = AtomicInteger()
@@ -327,6 +345,22 @@ internal object RemoteImageLoader {
     maxDimension: Int = MAX_IMAGE_DIMENSION,
   ): Bitmap? {
     if (!file.isFile || file.length() <= 0L) return null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val decoded =
+        runCatching {
+          val source = ImageDecoder.createSource(file)
+          ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            // Keep software bitmaps so Palette / backdrop / status-bar luminance sampling can read pixels safely.
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val (targetWidth, targetHeight) =
+              scaledImageDimensions(info.size.width, info.size.height, maxDimension)
+            if (targetWidth != info.size.width || targetHeight != info.size.height) {
+              decoder.setTargetSize(targetWidth, targetHeight)
+            }
+          }
+        }.getOrNull()
+      if (decoded != null) return decoded
+    }
     return runCatching {
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeFile(file.absolutePath, bounds)

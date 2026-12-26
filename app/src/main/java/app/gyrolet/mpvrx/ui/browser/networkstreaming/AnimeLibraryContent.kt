@@ -63,7 +63,26 @@ private enum class AnimeLibraryFilter {
   ALL,
   WATCHING,
   UNWATCHED,
+  COMPLETED,
   TOP_RATED,
+  UNMATCHED,
+}
+
+private data class AnimeSeriesTotals(
+  val totalBytes: Long,
+  val totalDurationSeconds: Long,
+)
+
+private fun formatShortRemaining(seconds: Int): String {
+  val safe = seconds.coerceAtLeast(0)
+  val hours = safe / 3600
+  val minutes = (safe % 3600) / 60
+  val secs = safe % 60
+  return if (hours > 0) {
+    String.format(java.util.Locale.ROOT, "%d:%02d:%02d", hours, minutes, secs)
+  } else {
+    String.format(java.util.Locale.ROOT, "%d:%02d", minutes, secs)
+  }
 }
 
 private fun Modifier.softCardShadow(
@@ -112,6 +131,51 @@ internal fun AnimeLibraryContent(
   onEditLogo: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
+  if (detailKey == null) {
+    AnimeLibraryGridContent(
+      connection = connection,
+      currentPath = currentPath,
+      searchQuery = searchQuery,
+      onPlay = onPlay,
+      onRefresh = onRefresh,
+      onOpenDetails = onOpenDetails,
+      isRefreshing = isRefreshing,
+      libraryGridState = libraryGridState,
+      topContentPadding = topContentPadding,
+      bottomContentPadding = bottomContentPadding,
+      modifier = modifier,
+    )
+  } else {
+    AnimeDetailsBodyContent(
+      connection = connection,
+      currentPath = currentPath,
+      detailKey = detailKey,
+      onPlay = onPlay,
+      onRefresh = onRefresh,
+      isRefreshing = isRefreshing,
+      detailListState = detailListState,
+      topContentPadding = topContentPadding,
+      modifier = modifier,
+    )
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AnimeLibraryGridContent(
+  connection: NetworkConnection,
+  currentPath: String,
+  searchQuery: String,
+  onPlay: (NetworkFile, List<NetworkFile>) -> Unit,
+  onRefresh: () -> Unit,
+  onOpenDetails: (String, String, String) -> Unit,
+  isRefreshing: Boolean,
+  libraryGridState: LazyGridState?,
+  topContentPadding: Dp,
+  bottomContentPadding: Dp,
+  modifier: Modifier = Modifier,
+) {
+  val context = androidx.compose.ui.platform.LocalContext.current
   val preferences = koinInject<app.gyrolet.mpvrx.preferences.BrowserPreferences>()
   val fields = preferences.animeFields
   val fullName by fields.unlimitedNameLines.collectAsState()
@@ -142,8 +206,8 @@ internal fun AnimeLibraryContent(
   val advanced = koinInject<app.gyrolet.mpvrx.preferences.AdvancedPreferences>()
   val artworkToken by advanced.tmdbArtworkToken.collectAsState()
   val artworkKey by advanced.tmdbArtworkApiKey.collectAsState()
-  LaunchedEffect(artworkIds, artworkToken, artworkKey, detailKey, showPoster) {
-    if (detailKey == null && showPoster) anime.scheduleLibraryArtwork(artworkIds)
+  LaunchedEffect(artworkIds, artworkToken, artworkKey, showPoster) {
+    if (showPoster) anime.scheduleLibraryArtwork(artworkIds)
   }
   val matchProgress by remember(connection.id) { anime.observeProgress(connection.id) }.collectAsState()
   val playbackDao = koinInject<app.gyrolet.mpvrx.database.MpvRxDatabase>().videoDataDao()
@@ -151,32 +215,28 @@ internal fun AnimeLibraryContent(
     anime.observePlayback(connection.id, currentPath, library, playbackDao)
   }.collectAsState()
   val groups = remember(libraryGroups) { libraryGroups.mapValues { it.value.files } }
-  val cloudMetadata = koinInject<app.gyrolet.mpvrx.repository.CloudMetadataRepository>()
-  val showVideoThumbnails by fields.showVideoThumbnails.collectAsState()
-  val showEpisodeDuration by fields.showDurationField.collectAsState()
-  val watchedThreshold by preferences.watchedThreshold.collectAsState()
-  val detailFiles = libraryGroups.values.firstOrNull { it.key == detailKey || detailKey in it.sourceKeys }?.files.orEmpty()
-  val detailVersions = remember(detailFiles) { detailFiles.map { Triple(it.path, it.size, it.lastModified) } }
-  LaunchedEffect(connection.id, detailKey, detailVersions, showVideoThumbnails) {
-    if (detailKey != null && detailFiles.isNotEmpty()) {
-      cloudMetadata.cacheMissingMetadata(connection, detailFiles,
-        app.gyrolet.mpvrx.domain.cloud.MetadataRequestPriority.FOREGROUND, showVideoThumbnails)
+  val seriesTotals = remember(libraryGroups) {
+    libraryGroups.mapValues { (_, group) ->
+      AnimeSeriesTotals(
+        totalBytes = group.files.sumOf { it.size.coerceAtLeast(0L) },
+        totalDurationSeconds = group.files.sumOf { it.durationMs.coerceAtLeast(0L) } / 1000L,
+      )
     }
   }
   LaunchedEffect(connection.id, snapshot.playbackIdentities) {
     kotlinx.coroutines.delay(750)
-    if (detailKey == null && snapshot.loaded && allFiles.isNotEmpty()) anime.schedule(connection.id, allFiles)
+    if (snapshot.loaded && allFiles.isNotEmpty()) anime.schedule(connection.id, allFiles)
   }
 
-  val visible by produceState(initialValue = emptyList<Map.Entry<String, List<NetworkFile>>>(), snapshot, catalog, searchQuery, detailKey, sortType, sortOrder) {
+  val visible by produceState(initialValue = emptyList<Map.Entry<String, List<NetworkFile>>>(), snapshot, catalog, searchQuery, sortType, sortOrder) {
     value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
       val sortItems = groups.keys.associateWith { key ->
         val subject = catalog.subjects[catalog.folders[key]?.subjectId]
         AnimeSortItem(key, subject?.title ?: libraryGroups[key]?.query ?: key, subject?.date.orEmpty(), subject?.score ?: 0.0)
       }
-      if (detailKey != null || !snapshot.loaded || !catalog.loaded) emptyList() else groups.entries.filter { (path, files) ->
-        searchQuery.isBlank() || path.contains(searchQuery, true) || files.any { it.name.contains(searchQuery, true) } ||
-          catalog.subjects[catalog.folders[path]?.subjectId]?.title?.contains(searchQuery, true) == true
+      if (!snapshot.loaded || !catalog.loaded) emptyList() else groups.entries.filter { (path, files) ->
+        val subject = catalog.subjects[catalog.folders[path]?.subjectId]
+        animeGroupMatchesQuery(path, libraryGroups[path]?.query, files, subject, searchQuery)
       }.sortedWith(Comparator { left, right ->
         compareAnimeSort(
           sortItems.getValue(left.key), sortItems.getValue(right.key),
@@ -187,14 +247,18 @@ internal fun AnimeLibraryContent(
   }
   // Structure work is independent of artwork/metadata updates. Never render an empty
   // asynchronous count map when this composition is recreated after a details page.
-  val episodeIdentities = remember(libraryGroups, snapshot.playbackIdentities) {
+  val regularFilesByGroup = remember(libraryGroups) {
     libraryGroups.mapValues { (_, group) ->
-      val mainFiles = group.files.filter { file ->
+      group.files.filter { file ->
         (file.path in group.regularPaths || animeSectionPath(group.directory, file).isEmpty()) &&
           !isAnimeExtraVideo(file) &&
           !parseAnimeFilename(file.name).special
       }.ifEmpty { group.files.filterNot(::isAnimeExtraVideo) }
         .ifEmpty { group.files }
+    }
+  }
+  val episodeIdentities = remember(regularFilesByGroup, snapshot.playbackIdentities) {
+    regularFilesByGroup.mapValues { (_, mainFiles) ->
       mainFiles.map { snapshot.playbackIdentities[it.path] }
     }
   }
@@ -223,7 +287,7 @@ internal fun AnimeLibraryContent(
     isRefreshing = isRefreshing,
     onRefresh = {
       onRefresh()
-      if (detailKey == null && allFiles.isNotEmpty()) anime.schedule(connection.id, allFiles, retryUnmatched = true)
+      if (allFiles.isNotEmpty()) anime.schedule(connection.id, allFiles, retryUnmatched = true)
     },
     state = pullRefreshState,
     indicator = {
@@ -235,7 +299,7 @@ internal fun AnimeLibraryContent(
     },
     modifier = modifier.fillMaxSize(),
   ) {
-  if (detailKey == null && visible.isNotEmpty()) {
+  if (visible.isNotEmpty()) {
   val recommendationPool = remember(visible, catalog) {
     visible.filter { catalog.subjects[catalog.folders[it.key]?.subjectId]?.libraryCover?.isNotBlank() == true }
       .ifEmpty { visible }
@@ -246,36 +310,41 @@ internal fun AnimeLibraryContent(
     }
   }
   val featured = recommendationPool.firstOrNull { it.key == recommendedKey } ?: recommendationPool.firstOrNull()
-  val watchingCount = remember(visible, watchedCounts, hasPartialProgress) {
-    visible.count { entry ->
-      val (watched, _) = watchedCounts[entry.key] ?: (0 to 0)
-      watched > 0 || hasPartialProgress[entry.key] == true
-    }
+  val watchingEntries = remember(visible, watchedCounts, hasPartialProgress, recentOrder) {
+    visible.filter { entry ->
+      val (watched, total) = watchedCounts[entry.key] ?: (0 to 0)
+      (watched > 0 || hasPartialProgress[entry.key] == true) && (total == 0 || watched < total)
+    }.sortedBy { recentOrder[it.key] ?: Int.MAX_VALUE }
   }
-  val filteredVisible = remember(visible, activeFilter, watchedCounts, hasPartialProgress, recentOrder, catalog) {
+  val watchingCount = watchingEntries.size
+  val unmatchedCount = remember(visible, catalog) {
+    visible.count { catalog.subjects[catalog.folders[it.key]?.subjectId] == null }
+  }
+  val filteredVisible = remember(visible, activeFilter, watchedCounts, hasPartialProgress, watchingEntries, catalog) {
     when (activeFilter) {
       AnimeLibraryFilter.ALL -> visible
-      AnimeLibraryFilter.WATCHING -> visible.filter { entry ->
-        val (watched, _) = watchedCounts[entry.key] ?: (0 to 0)
-        watched > 0 || hasPartialProgress[entry.key] == true
-      }.sortedWith(compareBy<Map.Entry<String, List<NetworkFile>>> { entry ->
-        val (watched, total) = watchedCounts[entry.key] ?: (0 to 0)
-        // Put unfinished in-progress series ahead of completed ones, ordered by most recently played.
-        if (total > 0 && watched >= total) 1 else 0
-      }.thenBy { recentOrder[it.key] ?: Int.MAX_VALUE })
+      AnimeLibraryFilter.WATCHING -> watchingEntries
       AnimeLibraryFilter.UNWATCHED -> visible.filter { entry ->
         val (watched, _) = watchedCounts[entry.key] ?: (0 to 0)
         watched == 0 && hasPartialProgress[entry.key] != true
+      }
+      AnimeLibraryFilter.COMPLETED -> visible.filter { entry ->
+        val (watched, total) = watchedCounts[entry.key] ?: (0 to 0)
+        total > 0 && watched >= total
       }
       AnimeLibraryFilter.TOP_RATED -> visible.filter { entry ->
         (catalog.subjects[catalog.folders[entry.key]?.subjectId]?.score ?: 0.0) >= 7.5
       }.sortedByDescending { entry ->
         catalog.subjects[catalog.folders[entry.key]?.subjectId]?.score ?: 0.0
       }
+      AnimeLibraryFilter.UNMATCHED -> visible.filter { entry ->
+        catalog.subjects[catalog.folders[entry.key]?.subjectId] == null
+      }
     }
   }
   val showHeroBanner = featured != null && searchQuery.isBlank()
-  val scrollLabels = remember(filteredVisible, catalog, libraryGroups, featured?.key, showHeroBanner, sortType) {
+  val showContinueWatching = searchQuery.isBlank() && activeFilter == AnimeLibraryFilter.ALL && watchingEntries.isNotEmpty()
+  val scrollLabels = remember(filteredVisible, catalog, libraryGroups, featured?.key, showHeroBanner, showContinueWatching, sortType) {
     fun sortItem(key: String): AnimeSortItem {
       val subject = catalog.subjects[catalog.folders[key]?.subjectId]
       return AnimeSortItem(key, subject?.title ?: libraryGroups[key]?.query ?: key, subject?.date.orEmpty(), subject?.score ?: 0.0)
@@ -285,8 +354,9 @@ internal fun AnimeLibraryContent(
       featured?.takeIf { showHeroBanner }?.let { sortItem(it.key) },
       sortType,
     )
-    if (showHeroBanner && base.isNotEmpty()) listOf(base.first(), "") + base.drop(1)
-    else listOf("") + base
+    val extraHeaderSlots = if (showContinueWatching) listOf("", "") else listOf("")
+    if (showHeroBanner && base.isNotEmpty()) listOf(base.first()) + extraHeaderSlots + base.drop(1)
+    else extraHeaderSlots + base
   }
   val ratingGold = Color(0xFFFFCA28)
   val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
@@ -477,6 +547,124 @@ internal fun AnimeLibraryContent(
                     modifier = Modifier.width(126.dp).aspectRatio(2f / 3f),
                     contentScale = ContentScale.Crop,
                     fadeIn = true,
+                    maxDimensionPx = 800,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if (showContinueWatching) item(key = "anime-continue-watching", span = { GridItemSpan(maxLineSpan) }) {
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+          text = stringResource(R.string.anime_continue_watching),
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+        LazyRow(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          items(watchingEntries.take(10), key = { it.key }) { (entryKey, _) ->
+            val group = libraryGroups[entryKey] ?: return@items
+            val binding = catalog.folders[entryKey]
+            val subject = catalog.subjects[binding?.subjectId]
+            val seriesTitle = subject?.title ?: group.query
+            val regularFiles = regularFilesByGroup[entryKey].orEmpty()
+            val resumeFile = animeResumeFile(
+              regularFiles,
+              snapshot.recentPaths,
+              isPartial = { file -> (playback[snapshot.playbackIdentities[file.path]]?.lastPosition ?: 0) > 0 },
+              isWatched = { file -> playback[snapshot.playbackIdentities[file.path]]?.hasBeenWatched == true },
+            ) ?: return@items
+            val resumeState = playback[snapshot.playbackIdentities[resumeFile.path]]
+            val offset = group.episodeOffsets[resumeFile.path] ?: binding?.episodeOffset ?: 0
+            val ep = subject?.let { animeMappedEpisode(it, resumeFile.name, offset, true) }
+            val epNum = ep?.number ?: parseAnimeFilename(resumeFile.name).episode?.minus(offset)
+            val epTag = epNum?.let {
+              val formatted = if (it % 1.0 == 0.0) it.toInt().toString().padStart(2, '0') else it.toString()
+              "EP $formatted"
+            }
+            val posSec = (resumeState?.lastPosition ?: 0).coerceAtLeast(0)
+            val totalSec = (resumeFile.durationMs / 1000L).toInt().takeIf { it > 0 }
+              ?: resumeState?.let { (it.lastPosition + it.timeRemaining).coerceAtLeast(0) } ?: 0
+            val remainingSec = (totalSec - posSec).coerceAtLeast(0)
+            val progress = if (totalSec > 0 && posSec > 0) (posSec.toFloat() / totalSec).coerceIn(0f, 1f) else null
+            val subtitle = listOfNotNull(
+              epTag,
+              if (posSec > 0 && remainingSec > 0) stringResource(R.string.anime_remaining_short, formatShortRemaining(remainingSec)) else null,
+            ).joinToString(" · ")
+            val cardShape = RoundedCornerShape(16.dp)
+            Card(
+              onClick = { onOpenDetails(entryKey, group.directory, seriesTitle) },
+              modifier = Modifier
+                .width(262.dp)
+                .softCardShadow(
+                  shape = cardShape,
+                  isDark = isDarkSurface,
+                  radius = 10.dp,
+                  yOffset = 3.dp,
+                  diffusedAlpha = 0.12f,
+                ),
+              shape = cardShape,
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Box(
+                  modifier = Modifier
+                    .width(50.dp)
+                    .aspectRatio(2f / 3f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                ) {
+                  val coverUrl = subject?.libraryCover.orEmpty()
+                  if (showPoster && coverUrl.isNotBlank()) {
+                    RemoteImage(coverUrl, seriesTitle, Modifier.fillMaxSize(), ContentScale.Crop, maxDimensionPx = 256)
+                  }
+                }
+                Column(
+                  modifier = Modifier.weight(1f),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Text(
+                    text = seriesTitle,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  if (subtitle.isNotBlank()) {
+                    Text(
+                      text = subtitle,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  if (progress != null) {
+                    LinearProgressIndicator(
+                      progress = { progress },
+                      modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                      gapSize = 0.dp,
+                      drawStopIndicator = {},
+                    )
+                  }
+                }
+                FilledTonalIconButton(
+                  onClick = { onPlay(resumeFile, regularFiles) },
+                  modifier = Modifier.size(36.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.RoundedFilled.PlayArrow,
+                    contentDescription = stringResource(R.string.anime_continue),
+                    modifier = Modifier.size(20.dp),
                   )
                 }
               }
@@ -486,16 +674,28 @@ internal fun AnimeLibraryContent(
       }
     }
     item(key = "anime-filters", span = { GridItemSpan(maxLineSpan) }) {
-      val filters = listOf(
-        AnimeLibraryFilter.ALL to stringResource(R.string.anime_filter_all),
-        AnimeLibraryFilter.WATCHING to if (watchingCount > 0) {
-          "${stringResource(R.string.anime_filter_watching)} · $watchingCount"
-        } else {
-          stringResource(R.string.anime_filter_watching)
-        },
-        AnimeLibraryFilter.UNWATCHED to stringResource(R.string.anime_filter_unwatched),
-        AnimeLibraryFilter.TOP_RATED to stringResource(R.string.anime_filter_top_rated),
-      )
+      val filters = buildList {
+        add(AnimeLibraryFilter.ALL to stringResource(R.string.anime_filter_all))
+        add(
+          AnimeLibraryFilter.WATCHING to if (watchingCount > 0) {
+            "${stringResource(R.string.anime_filter_watching)} · $watchingCount"
+          } else {
+            stringResource(R.string.anime_filter_watching)
+          },
+        )
+        add(AnimeLibraryFilter.UNWATCHED to stringResource(R.string.anime_filter_unwatched))
+        add(AnimeLibraryFilter.COMPLETED to stringResource(R.string.anime_filter_completed))
+        add(AnimeLibraryFilter.TOP_RATED to stringResource(R.string.anime_filter_top_rated))
+        if (unmatchedCount > 0 || activeFilter == AnimeLibraryFilter.UNMATCHED) {
+          add(
+            AnimeLibraryFilter.UNMATCHED to if (unmatchedCount > 0) {
+              "${stringResource(R.string.anime_filter_unmatched)} · $unmatchedCount"
+            } else {
+              stringResource(R.string.anime_filter_unmatched)
+            },
+          )
+        }
+      }
       LazyRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -555,7 +755,7 @@ internal fun AnimeLibraryContent(
         ) {
           Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
             if (showPoster && subject?.libraryCover?.isNotBlank() == true) {
-              RemoteImage(subject.libraryCover, subject.title, Modifier.fillMaxSize(), ContentScale.Crop)
+              RemoteImage(subject.libraryCover, subject.title, Modifier.fillMaxSize(), ContentScale.Crop, maxDimensionPx = 800)
             } else {
               Text(fallback, Modifier.align(Alignment.Center).padding(20.dp), style = MaterialTheme.typography.titleMedium)
             }
@@ -643,11 +843,14 @@ internal fun AnimeLibraryContent(
         }
         if (showPath) Text(libraryGroups[path]?.directory.orEmpty(), style = MaterialTheme.typography.bodySmall,
           maxLines = if (fullName) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+        val seriesTotal = seriesTotals[path]
         val totals = buildList {
-          if (showTotalSize) add(android.text.format.Formatter.formatShortFileSize(androidx.compose.ui.platform.LocalContext.current, files.sumOf { it.size.coerceAtLeast(0) }))
-          if (showTotalDuration) {
-            val seconds = files.sumOf { it.durationMs.coerceAtLeast(0) } / 1000
-            if (seconds > 0) add(String.format(java.util.Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60))
+          if (showTotalSize && seriesTotal != null) {
+            add(android.text.format.Formatter.formatShortFileSize(context, seriesTotal.totalBytes))
+          }
+          if (showTotalDuration && seriesTotal != null && seriesTotal.totalDurationSeconds > 0L) {
+            val seconds = seriesTotal.totalDurationSeconds
+            add(String.format(java.util.Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60))
           }
         }
         if (totals.isNotEmpty()) Text(totals.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
@@ -677,7 +880,7 @@ internal fun AnimeLibraryContent(
     }
   }
   }
-  if (detailKey == null && visible.isEmpty()) Column(
+  if (visible.isEmpty()) Column(
     Modifier.fillMaxSize().verticalScroll(rememberScrollState())
       .padding(start = 24.dp, top = topContentPadding + 24.dp, end = 24.dp, bottom = 24.dp),
     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -690,10 +893,68 @@ internal fun AnimeLibraryContent(
       else -> R.string.anime_index_loading
     }))
   }
+  }
+}
 
-  detailKey?.let { requested ->
-    val path = libraryGroups.entries.firstOrNull { it.key == requested || requested in it.value.sourceKeys }?.key ?: requested
-    val files = groups[path].orEmpty()
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AnimeDetailsBodyContent(
+  connection: NetworkConnection,
+  currentPath: String,
+  detailKey: String,
+  onPlay: (NetworkFile, List<NetworkFile>) -> Unit,
+  onRefresh: () -> Unit,
+  isRefreshing: Boolean,
+  detailListState: LazyListState?,
+  topContentPadding: Dp,
+  modifier: Modifier = Modifier,
+) {
+  val preferences = koinInject<app.gyrolet.mpvrx.preferences.BrowserPreferences>()
+  val fields = preferences.animeFields
+  val showPoster by fields.showFolderThumbnails.collectAsState()
+  val showVideoThumbnails by fields.showVideoThumbnails.collectAsState()
+  val showEpisodeDuration by fields.showDurationField.collectAsState()
+  val watchedThreshold by preferences.watchedThreshold.collectAsState()
+  val cloud = koinInject<CloudMetadataRepository>()
+  val anime = koinInject<AnimeRepository>()
+  val playbackDao = koinInject<app.gyrolet.mpvrx.database.MpvRxDatabase>().videoDataDao()
+  val scope = rememberCoroutineScope()
+  val library = remember(connection.id, currentPath) {
+    anime.observeLibrary(connection.id, currentPath, cloud.observeLibraryData(connection.id, currentPath, videosOnly = true))
+  }
+  val snapshot by library.collectAsState()
+  val libraryGroups = snapshot.groups
+  val catalog by remember(connection.id) { anime.observe(connection.id) }.collectAsState()
+  val playback by remember(connection.id, currentPath) {
+    anime.observePlayback(connection.id, currentPath, library, playbackDao)
+  }.collectAsState()
+
+  val detailGroup = libraryGroups.values.firstOrNull { it.key == detailKey || detailKey in it.sourceKeys }
+  val detailFiles = detailGroup?.files.orEmpty()
+  val detailVersions = remember(detailFiles) { detailFiles.map { Triple(it.path, it.size, it.lastModified) } }
+  LaunchedEffect(connection.id, detailKey, detailVersions, showVideoThumbnails) {
+    if (detailFiles.isNotEmpty()) {
+      cloud.cacheMissingMetadata(connection, detailFiles,
+        app.gyrolet.mpvrx.domain.cloud.MetadataRequestPriority.FOREGROUND, showVideoThumbnails)
+    }
+  }
+
+  val pullRefreshState = rememberPullToRefreshState()
+  PullToRefreshBox(
+    isRefreshing = isRefreshing,
+    onRefresh = onRefresh,
+    state = pullRefreshState,
+    indicator = {
+      PullToRefreshDefaults.Indicator(
+        state = pullRefreshState,
+        isRefreshing = isRefreshing,
+        modifier = Modifier.align(Alignment.TopCenter).padding(top = topContentPadding),
+      )
+    },
+    modifier = modifier.fillMaxSize(),
+  ) {
+    val path = detailGroup?.key ?: detailKey
+    val files = detailFiles
     val binding = catalog.folders[path]
     val subject = catalog.subjects[binding?.subjectId]
     val title = subject?.title ?: libraryGroups[path]?.query.orEmpty()
@@ -704,7 +965,6 @@ internal fun AnimeLibraryContent(
     var summaryExpanded by remember(path) { mutableStateOf(false) }
     var summaryOverflow by remember(path, subject?.summary) { mutableStateOf(false) }
     val ratingGold = Color(0xFFFFCA28)
-  val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
       LazyColumn(
         state = resolvedDetailListState,
@@ -918,7 +1178,9 @@ internal fun AnimeLibraryContent(
                 val displayTitle = mappedTitle ?: remember(file.name, seriesTitles) {
                   cleanAnimeSpecialTitle(file.name, seriesTitles)
                 }
-                val playbackEntry = playback[app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(connection.id, file.path)]
+                val playbackKey = app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(connection.id, file.path)
+                val playbackEntry = playback[playbackKey]
+                val fileIndexInSection = sectionFiles.indexOfFirst { it.path == file.path }
                 AnimeEpisodeCard(
                   file = file,
                   connection = connection,
@@ -929,6 +1191,43 @@ internal fun AnimeLibraryContent(
                   showDuration = showEpisodeDuration,
                   watchedThreshold = watchedThreshold,
                   onClick = { onPlay(file, sectionFiles) },
+                  onToggleWatched = { markWatched ->
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                      val current = playbackDao.getVideoDataByTitle(playbackKey)
+                      playbackDao.upsert(
+                        animePlaybackStateForWatched(
+                          identity = playbackKey,
+                          existing = current,
+                          durationSeconds = (file.durationMs / 1000L).toInt().coerceAtLeast(0),
+                          watched = markWatched,
+                        ),
+                      )
+                    }
+                  },
+                  onMarkUpToHereWatched = if (fileIndexInSection > 0) {
+                    {
+                      val targets = sectionFiles.subList(0, fileIndexInSection + 1).toList()
+                      scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val keys = targets.map {
+                          app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(connection.id, it.path)
+                        }
+                        val existingByKey = keys.chunked(400).flatMap { playbackDao.getVideoStates(it) }
+                          .associateBy { it.mediaTitle }
+                        val updated = targets.mapIndexed { idx, target ->
+                          val key = keys[idx]
+                          animePlaybackStateForWatched(
+                            identity = key,
+                            existing = existingByKey[key],
+                            durationSeconds = (target.durationMs / 1000L).toInt().coerceAtLeast(0),
+                            watched = true,
+                          )
+                        }
+                        playbackDao.upsertAll(updated)
+                      }
+                    }
+                  } else {
+                    null
+                  },
                 )
               }
             }
@@ -940,8 +1239,6 @@ internal fun AnimeLibraryContent(
 
       }
   }
-  }
-
 }
 
 @Composable

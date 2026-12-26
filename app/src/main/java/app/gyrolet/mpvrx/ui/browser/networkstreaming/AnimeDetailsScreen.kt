@@ -51,6 +51,7 @@ import app.gyrolet.mpvrx.ui.utils.LocalBackStack
 import app.gyrolet.mpvrx.ui.utils.navigateTo
 import app.gyrolet.mpvrx.ui.utils.popSafely
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
@@ -114,7 +115,34 @@ data class AnimeDetailsScreen(
       refreshError?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show() }
     }
     val repository = koinInject<AnimeRepository>()
+    val cloud = koinInject<app.gyrolet.mpvrx.repository.CloudMetadataRepository>()
+    val playbackDao = koinInject<app.gyrolet.mpvrx.database.MpvRxDatabase>().videoDataDao()
     val client = koinInject<OkHttpClient>()
+    val scope = rememberCoroutineScope()
+    val library = remember(connectionId) {
+      repository.observeLibrary(connectionId, "/", cloud.observeLibraryData(connectionId, "/", videosOnly = true))
+    }
+    val snapshot by library.collectAsState()
+    val playback by remember(connectionId) {
+      repository.observePlayback(connectionId, "/", library, playbackDao)
+    }.collectAsState()
+    val detailGroup = snapshot.groups.values.firstOrNull { it.key == groupKey || groupKey in it.sourceKeys }
+    val regularDetailFiles = remember(detailGroup, directory) {
+      val files = detailGroup?.files.orEmpty()
+      val groupDir = detailGroup?.directory ?: directory
+      files.filter { file ->
+        (file.path in detailGroup?.regularPaths.orEmpty() ||
+          app.gyrolet.mpvrx.domain.cloud.animeSectionPath(groupDir, file).isEmpty()) &&
+          !app.gyrolet.mpvrx.domain.cloud.isAnimeExtraVideo(file) &&
+          !app.gyrolet.mpvrx.domain.cloud.parseAnimeFilename(file.name).special
+      }.ifEmpty { files }
+    }
+    val allRegularWatched = remember(regularDetailFiles, playback, connectionId) {
+      regularDetailFiles.isNotEmpty() && regularDetailFiles.all { file ->
+        val key = app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(connectionId, file.path)
+        playback[key]?.hasBeenWatched == true
+      }
+    }
     val catalog by remember(connectionId) { repository.observe(connectionId) }
       .collectAsState()
     val subjectId = catalog.folders[groupKey]?.subjectId
@@ -268,15 +296,17 @@ data class AnimeDetailsScreen(
                     tint = controlTint,
                   )
                 }
-                val menuItemCount = if (subject != null) 4 else 2
+                val hasBatchToggle = regularDetailFiles.isNotEmpty()
+                val menuItemCount = 2 + (if (hasBatchToggle) 1 else 0) + (if (subject != null) 3 else 0)
                 AppDropdownMenu(
                   expanded = menuExpanded,
                   onDismissRequest = { menuExpanded = false },
                 ) {
+                  var menuIdx = 0
                   AppDropdownMenuItem(
                     text = { Text(stringResource(R.string.anime_browse_files)) },
                     leadingIcon = { Icon(Icons.RoundedFilled.FolderOpen, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                    index = 0,
+                    index = menuIdx++,
                     itemCount = menuItemCount,
                     onClick = {
                       menuExpanded = false
@@ -286,18 +316,80 @@ data class AnimeDetailsScreen(
                   AppDropdownMenuItem(
                     text = { Text(stringResource(R.string.anime_match_edit)) },
                     leadingIcon = { Icon(Icons.RoundedFilled.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                    index = 1,
+                    index = menuIdx++,
                     itemCount = menuItemCount,
                     onClick = {
                       menuExpanded = false
                       editMatch = true
                     },
                   )
+                  if (hasBatchToggle) {
+                    val markWatched = !allRegularWatched
+                    AppDropdownMenuItem(
+                      text = {
+                        Text(
+                          stringResource(
+                            if (markWatched) R.string.anime_mark_all_watched else R.string.anime_mark_all_unwatched,
+                          ),
+                        )
+                      },
+                      leadingIcon = {
+                        Icon(
+                          if (markWatched) Icons.RoundedFilled.CheckCircle else Icons.RoundedFilled.Refresh,
+                          contentDescription = null,
+                          modifier = Modifier.size(20.dp),
+                        )
+                      },
+                      index = menuIdx++,
+                      itemCount = menuItemCount,
+                      onClick = {
+                        menuExpanded = false
+                        val targets = regularDetailFiles
+                        scope.launch(Dispatchers.IO) {
+                          val keys = targets.map {
+                            app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(connectionId, it.path)
+                          }
+                          val existingByKey = keys.chunked(400).flatMap { playbackDao.getVideoStates(it) }
+                            .associateBy { it.mediaTitle }
+                          val updated = targets.mapIndexed { i, file ->
+                            val key = keys[i]
+                            app.gyrolet.mpvrx.domain.cloud.animePlaybackStateForWatched(
+                              identity = key,
+                              existing = existingByKey[key],
+                              durationSeconds = (file.durationMs / 1000L).toInt().coerceAtLeast(0),
+                              watched = markWatched,
+                            )
+                          }
+                          playbackDao.upsertAll(updated)
+                        }
+                      },
+                    )
+                  }
                   if (subject != null) {
+                    AppDropdownMenuItem(
+                      text = { Text(stringResource(R.string.anime_refresh_metadata)) },
+                      leadingIcon = { Icon(Icons.RoundedFilled.Refresh, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                      index = menuIdx++,
+                      itemCount = menuItemCount,
+                      onClick = {
+                        menuExpanded = false
+                        val targetId = subject.id
+                        scope.launch {
+                          val ok = runCatching { repository.refreshSubject(targetId) }.isSuccess
+                          if (ok) {
+                            android.widget.Toast.makeText(
+                              context,
+                              context.getString(R.string.anime_metadata_refreshed),
+                              android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                          }
+                        }
+                      },
+                    )
                     AppDropdownMenuItem(
                       text = { Text(stringResource(R.string.anime_poster_match)) },
                       leadingIcon = { Icon(Icons.RoundedFilled.Image, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                      index = 2,
+                      index = menuIdx++,
                       itemCount = menuItemCount,
                       onClick = {
                         menuExpanded = false
@@ -307,7 +399,7 @@ data class AnimeDetailsScreen(
                     AppDropdownMenuItem(
                       text = { Text(stringResource(R.string.anime_logo_match)) },
                       leadingIcon = { Icon(Icons.RoundedFilled.Title, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                      index = 3,
+                      index = menuIdx,
                       itemCount = menuItemCount,
                       onClick = {
                         menuExpanded = false
