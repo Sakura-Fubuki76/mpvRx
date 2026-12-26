@@ -118,7 +118,7 @@ class RecentlyPlayedViewModel(
             }
           }
 
-        if (video != null) {
+        if (video != null && !video.isAudio) {
           items.add(RecentlyPlayedItem.VideoItem(video, entity.timestamp))
         }
       }

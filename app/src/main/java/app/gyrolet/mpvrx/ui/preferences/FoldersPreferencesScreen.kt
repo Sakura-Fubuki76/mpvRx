@@ -302,7 +302,7 @@ object FoldersPreferencesScreen : ScrollableSettingsScreen {
     val (settingsListState, settingsHighlight) =
       rememberSettingsSearchList(FoldersPreferencesScreen, MaterialTheme.colorScheme.primary)
 
-    val blacklistedFolderCount = (blacklistedVideoFolders + blacklistedAudioFolders).size
+    val blacklistedFolderCount = blacklistedVideoFolders.size
     // The Play Store build adds its folder-access card above the shared hidden-scan rows.
     val mediaGroupOffset = if (BuildConfig.SCOPED_STORAGE_ONLY) 1 else 0
     val mediaGroupSize = mediaGroupOffset + HIDDEN_SCAN_ROW_COUNT + SCAN_FILTER_ROW_COUNT
@@ -517,15 +517,13 @@ object FoldersPreferencesScreen : ScrollableSettingsScreen {
                   title = stringResource(R.string.pref_whitelist_title),
                   summary =
                     when {
-                      !whitelistEnabled && !audioWhitelistEnabled -> stringResource(R.string.pref_whitelist_disabled)
-                      (if (whitelistEnabled) whitelist.size else 0) +
-                        (if (audioWhitelistEnabled) audioWhitelist.size else 0) == 0 ->
+                      !whitelistEnabled -> stringResource(R.string.pref_whitelist_disabled)
+                      whitelist.isEmpty() ->
                         stringResource(R.string.pref_whitelist_empty)
                       else ->
                         stringResource(
                           R.string.pref_whitelist_count,
-                          (if (whitelistEnabled) whitelist.size else 0) +
-                            (if (audioWhitelistEnabled) audioWhitelist.size else 0),
+                          whitelist.size,
                         )
                     },
                   icon = Icons.RoundedFilled.Folder,
@@ -659,8 +657,8 @@ object FolderBlacklistScreen : Screen {
     var isLoading by remember { mutableStateOf(false) }
     var availableFolders by remember { mutableStateOf<List<VideoFolder>>(emptyList()) }
     val allBlacklistedFolders =
-      remember(blacklistedVideoFolders, blacklistedAudioFolders) {
-        (blacklistedVideoFolders + blacklistedAudioFolders).toList().sorted()
+      remember(blacklistedVideoFolders) {
+        blacklistedVideoFolders.toList().sorted()
       }
     val (listState, highlight) =
       rememberSettingsSearchList(FolderBlacklistScreen, MaterialTheme.colorScheme.primary)
@@ -823,8 +821,8 @@ object FolderWhitelistScreen : Screen {
     var isLoading by remember { mutableStateOf(false) }
     var availableFolders by remember { mutableStateOf<List<VideoFolder>>(emptyList()) }
     val allWhitelistedFolders =
-      remember(whitelistedAllFolders, whitelistedAudioFolders) {
-        (whitelistedAllFolders + whitelistedAudioFolders).toList().sorted()
+      remember(whitelistedAllFolders) {
+        whitelistedAllFolders.toList().sorted()
       }
     val (listState, highlight) =
       rememberSettingsSearchList(FolderWhitelistScreen, MaterialTheme.colorScheme.primary)
@@ -1772,16 +1770,6 @@ private fun BlacklistedFolderItem(
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
         )
-        if (!isInSelectionMode) {
-          Spacer(modifier = Modifier.height(4.dp))
-          AppComboBoxChip(
-            options = BlacklistScope.entries,
-            selected = scope,
-            onSelect = onScopeChange,
-            optionLabel = { blacklistScopeLabel(it) },
-            contentDescription = stringResource(R.string.folder_blacklist_scope),
-          )
-        }
       }
       if (!isInSelectionMode) {
         IconButton(
@@ -1820,7 +1808,6 @@ private fun AddFolderDialog(
 ) {
   var selectionState by remember { mutableStateOf(SelectionState<String>()) }
   var showDropdown by remember { mutableStateOf(false) }
-  var selectedScope by remember { mutableStateOf(BlacklistScope.BOTH) }
   var query by rememberSaveable { mutableStateOf("") }
 
   val availableFolders =
@@ -1892,7 +1879,7 @@ private fun AddFolderDialog(
       TextButton(onClick = onDismiss) { Text(stringResource(R.string.generic_cancel)) }
       TextButton(
         onClick = {
-          onAddFolders(selectionState.selectedIds, selectedScope)
+          onAddFolders(selectionState.selectedIds, BlacklistScope.VIDEO_ONLY)
           onDismiss()
         },
         enabled = selectionState.isInSelectionMode && !isLoading,
@@ -1946,43 +1933,6 @@ private fun AddFolderDialog(
             }
           }
         }
-
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-        Text(
-          text = stringResource(scopeLabelRes),
-          style = MaterialTheme.typography.labelMedium,
-          color = MaterialTheme.colorScheme.primary,
-        )
-
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          BlacklistScope.entries.forEach { scope ->
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              modifier = Modifier.clickable { selectedScope = scope },
-            ) {
-              RadioButton(
-                selected = selectedScope == scope,
-                onClick = { selectedScope = scope },
-              )
-              Text(
-                text =
-                  stringResource(
-                    when (scope) {
-                      BlacklistScope.BOTH -> R.string.folder_blacklist_both
-                      BlacklistScope.VIDEO_ONLY -> R.string.folder_blacklist_video
-                      BlacklistScope.AUDIO_ONLY -> R.string.folder_blacklist_audio
-                    },
-                  ),
-                style = MaterialTheme.typography.bodyMedium,
-              )
-            }
-          }
-        }
       }
     }
   }
@@ -1995,15 +1945,14 @@ internal fun getSimplifiedStoragePath(uriString: String): String =
     uriString
   }
 
-// Same sources as the Videos and Music folder tabs, so the video scan reuses their cache.
+// Same sources as the Videos folder tab, so the video scan reuses its cache.
 private suspend fun scanAllMediaFolders(context: Application): List<VideoFolder> =
   coroutineScope {
     val repository = app.gyrolet.mpvrx.repository.MediaFileRepository
     val videoFolders = async { repository.getAllVideoFoldersFast(context = context) }
     val hiddenFolders = async { repository.getIndexedNoMediaFolders() }
-    val audioFolders = async { repository.getAllAudioFolders(context = context) }
 
-    (videoFolders.await() + hiddenFolders.await() + audioFolders.await())
+    (videoFolders.await() + hiddenFolders.await())
       .distinctBy { it.path.lowercase() }
       .sortedBy { it.name.lowercase() }
   }

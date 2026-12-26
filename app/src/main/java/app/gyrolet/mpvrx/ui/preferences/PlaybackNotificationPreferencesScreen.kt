@@ -93,7 +93,7 @@ object PlaybackNotificationPreferencesScreen : ScrollableSettingsScreen {
     val context = LocalContext.current
     val haptics = rememberAppHaptics()
     val mode by preferences.playbackNotificationMode.collectAsState()
-    var profile by rememberSaveable { mutableStateOf(NotificationButtonProfile.Music) }
+    val profile = NotificationButtonProfile.Video
     val slots = preferences.notificationButtons(profile)
     val left by slots.left.collectAsState()
     val right by slots.right.collectAsState()
@@ -133,9 +133,9 @@ object PlaybackNotificationPreferencesScreen : ScrollableSettingsScreen {
                 modifier = Modifier.padding(horizontal = SettingsLayout.rowHorizontalPadding, vertical = 4.dp),
               )
               Column(Modifier.selectableGroup()) {
-                PlaybackNotificationMode.entries.forEach { entry ->
+                listOf(PlaybackNotificationMode.All, PlaybackNotificationMode.None).forEach { entry ->
                   ModeRow(
-                    selected = mode == entry,
+                    selected = (entry == PlaybackNotificationMode.All && mode != PlaybackNotificationMode.None) || mode == entry,
                     label = stringResource(entry.titleRes),
                     supporting = stringResource(entry.summaryRes),
                     onClick = {
@@ -166,44 +166,8 @@ object PlaybackNotificationPreferencesScreen : ScrollableSettingsScreen {
             }
           }
         }
-        item(key = "profile") {
-          SettingsCard(index = 0) {
-            Column(
-              Modifier.fillMaxWidth().padding(horizontal = SettingsLayout.rowHorizontalPadding, vertical = 16.dp),
-              verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-              Text(
-                stringResource(R.string.pref_notification_buttons_summary),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-              SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                NotificationButtonProfile.entries.forEachIndexed { index, entry ->
-                  SegmentedButton(
-                    selected = profile == entry,
-                    onClick = {
-                      if (profile != entry) {
-                        profile = entry
-                        haptics.selection(true)
-                      }
-                    },
-                    shape =
-                      SegmentedButtonDefaults.itemShape(
-                        index = index,
-                        count = NotificationButtonProfile.entries.size,
-                      ),
-                    colors = themedSegmentedButtonColors(),
-                    icon = { Icon(entry.icon, null, modifier = Modifier.size(16.dp)) },
-                  ) {
-                    Text(stringResource(entry.titleRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                  }
-                }
-              }
-            }
-          }
-        }
         item(key = "seek-step") {
-          SettingsCard(index = 1) {
+          SettingsCard(index = 0) {
             Column(
               Modifier
                 .settingsSearchTarget(R.string.pref_notification_buttons_seek_step)
@@ -236,7 +200,7 @@ object PlaybackNotificationPreferencesScreen : ScrollableSettingsScreen {
           }
         }
         item(key = "left") {
-          SettingsCard(index = 2) {
+          SettingsCard(index = 1) {
             SideButtonRow(
               title = stringResource(R.string.pref_notification_buttons_left),
               button = left,
@@ -247,7 +211,7 @@ object PlaybackNotificationPreferencesScreen : ScrollableSettingsScreen {
           }
         }
         item(key = "right") {
-          SettingsCard(index = 3) {
+          SettingsCard(index = 2) {
             SideButtonRow(
               title = stringResource(R.string.pref_notification_buttons_right),
               button = right,
@@ -258,7 +222,7 @@ object PlaybackNotificationPreferencesScreen : ScrollableSettingsScreen {
           }
         }
         item(key = "preview") {
-          SettingsCard(index = 4) {
+          SettingsCard(index = 3) {
             NotificationPreview(profile, left, right, seekSeconds, hidden = !mode.shows(profile))
           }
         }
@@ -325,7 +289,7 @@ object PlaybackNotificationPreferencesScreen : ScrollableSettingsScreen {
 }
 
 // The button settings below the visibility card.
-private const val BUTTON_CARD_COUNT = 5
+private const val BUTTON_CARD_COUNT = 4
 
 @Composable
 private fun SettingsCard(

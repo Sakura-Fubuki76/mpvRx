@@ -187,6 +187,7 @@ object RecentlyPlayedOps {
       val history = kotlin.runCatching { repository.getRecentlyPlayed(limit = HISTORY_SCAN_LIMIT) }.getOrDefault(emptyList())
       for (entity in history) {
         if (audio != null && isAudioEntity(entity) != audio) continue
+        if (audio == null && isAudioEntity(entity) == true) continue
         val path = entity.filePath
         val mediaStoreRow = mediaStoreRow(path)
         if (mediaStoreRow != null) {

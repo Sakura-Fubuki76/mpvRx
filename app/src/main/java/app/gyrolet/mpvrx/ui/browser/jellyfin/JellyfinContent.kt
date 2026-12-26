@@ -779,67 +779,6 @@ fun JellyfinContent(
                         )
                       }
                     }
-
-                    // 9. Music Section
-                    if (uiState.latestMusic.isNotEmpty()) {
-                      item(key = "music_section", contentType = "music_section") {
-                        Column(
-                          modifier = Modifier.fillMaxWidth(),
-                          verticalArrangement = Arrangement.spacedBy(JellyfinSpacing.HeaderGap),
-                        ) {
-                          JellyfinSectionHeader(
-                            title = stringResource(R.string.ui_music),
-                            subtitle = stringResource(R.string.jellyfin_music_subtitle),
-                            onSeeAll = {
-                              val musicLib =
-                                uiState.libraries.find {
-                                  it.collectionType?.equals("music", ignoreCase = true) ==
-                                    true
-                                }
-                              if (musicLib != null) viewModel.navigateToItem(musicLib)
-                            },
-                          )
-
-                          LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(JellyfinSpacing.RowItemGap),
-                            contentPadding = PaddingValues(horizontal = gutter, vertical = 4.dp),
-                          ) {
-                            items(uiState.latestMusic, key = { it.id }) { item ->
-                              JellyfinMusicCard(
-                                item = item,
-                                server = server,
-                                onClick = {
-                                  if (item.type == "MusicArtist" ||
-                                    item.type == "Artist" ||
-                                    item.type == "AlbumArtist" ||
-                                    item.type == "MusicAlbum" ||
-                                    item.type == "Album" ||
-                                    item.type == "Playlist"
-                                  ) {
-                                    viewModel.openDetail(item)
-                                  } else {
-                                    viewModel.playItem(context, item)
-                                  }
-                                },
-                                onLongClick = {
-                                  if (item.type == "MusicArtist" ||
-                                    item.type == "Artist" ||
-                                    item.type == "AlbumArtist" ||
-                                    item.type == "MusicAlbum" ||
-                                    item.type == "Album" ||
-                                    item.type == "Playlist"
-                                  ) {
-                                    viewModel.playItem(context, item)
-                                  } else {
-                                    viewModel.openDetail(item)
-                                  }
-                                },
-                              )
-                            }
-                          }
-                        }
-                      }
-                    }
                   }
                 }
               }

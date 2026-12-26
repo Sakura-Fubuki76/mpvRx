@@ -86,19 +86,12 @@ object VideoSwipePreferencesScreen : ScrollableSettingsScreen {
   @Composable
   override fun Content() {
     val preferences = koinInject<BrowserPreferences>()
-    val separateAudio by preferences.separateAudioSwipeActions.collectAsState()
-    var audioTabSelected by rememberSaveable { mutableStateOf(false) }
-    val editingAudio = separateAudio && audioTabSelected
-    val rightPreference = if (editingAudio) preferences.audioSwipeRight else preferences.videoSwipeRight
-    val leftPreference = if (editingAudio) preferences.audioSwipeLeft else preferences.videoSwipeLeft
-    val rightZonePreference =
-      if (editingAudio) preferences.audioSwipeRightZonePercent else preferences.videoSwipeRightZonePercent
-    val leftZonePreference =
-      if (editingAudio) preferences.audioSwipeLeftZonePercent else preferences.videoSwipeLeftZonePercent
-    val right by rightPreference.collectAsState()
-    val left by leftPreference.collectAsState()
-    val rightAction = if (editingAudio && !right.isAudioCompatible) VideoSwipeAction.None else right
-    val leftAction = if (editingAudio && !left.isAudioCompatible) VideoSwipeAction.None else left
+    val rightPreference = preferences.videoSwipeRight
+    val leftPreference = preferences.videoSwipeLeft
+    val rightZonePreference = preferences.videoSwipeRightZonePercent
+    val leftZonePreference = preferences.videoSwipeLeftZonePercent
+    val rightAction by rightPreference.collectAsState()
+    val leftAction by leftPreference.collectAsState()
     val rightZonePercent by rightZonePreference.collectAsState()
     val leftZonePercent by leftZonePreference.collectAsState()
     val backStack = LocalBackStack.current
@@ -126,75 +119,9 @@ object VideoSwipePreferencesScreen : ScrollableSettingsScreen {
           ),
         verticalArrangement = Arrangement.spacedBy(AppConnectedShapeTokens.spacing),
       ) {
-        item(key = "separate-audio") {
-          Surface(
-            shape = rememberConnectedShape(0, 3, ConnectedLayout.Vertical),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-          ) {
-            Column {
-              SwitchPreference(
-                modifier = Modifier.settingsSearchTarget(R.string.pref_video_swipe_separate_audio),
-                value = separateAudio,
-                onValueChange = { enabled ->
-                  if (enabled && !preferences.separateAudioSwipeActions.get()) {
-                    // Start the audio set from the current video set so enabling it changes nothing yet.
-                    preferences.audioSwipeRight.set(
-                      preferences.videoSwipeRight.get().let { if (it.isAudioCompatible) it else VideoSwipeAction.None },
-                    )
-                    preferences.audioSwipeLeft.set(
-                      preferences.videoSwipeLeft.get().let { if (it.isAudioCompatible) it else VideoSwipeAction.None },
-                    )
-                    preferences.audioSwipeRightZonePercent.set(preferences.videoSwipeRightZonePercent.get())
-                    preferences.audioSwipeLeftZonePercent.set(preferences.videoSwipeLeftZonePercent.get())
-                  }
-                  preferences.separateAudioSwipeActions.set(enabled)
-                },
-                title = { Text(stringResource(R.string.pref_video_swipe_separate_audio)) },
-                summary = { Text(stringResource(R.string.pref_video_swipe_separate_audio_summary)) },
-              )
-              if (separateAudio) {
-                SingleChoiceSegmentedButtonRow(
-                  modifier =
-                    Modifier.fillMaxWidth().padding(
-                      start = SettingsLayout.rowHorizontalPadding,
-                      end = SettingsLayout.rowHorizontalPadding,
-                      bottom = 16.dp,
-                    ),
-                ) {
-                  listOf(false, true).forEachIndexed { index, audio ->
-                    SegmentedButton(
-                      selected = audioTabSelected == audio,
-                      onClick = {
-                        if (audioTabSelected != audio) {
-                          audioTabSelected = audio
-                          haptics.selection(true)
-                        }
-                      },
-                      shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
-                      colors = themedSegmentedButtonColors(),
-                      icon = {
-                        Icon(
-                          if (audio) Icons.RoundedFilled.Audiotrack else Icons.RoundedFilled.PlayArrow,
-                          null,
-                          modifier = Modifier.size(16.dp),
-                        )
-                      },
-                    ) {
-                      Text(
-                        stringResource(
-                          if (audio) R.string.pref_video_swipe_target_audio else R.string.pref_video_swipe_target_video,
-                        ),
-                      )
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
         item(key = "right-swipe") {
           Surface(
-            shape = rememberConnectedShape(1, 3, ConnectedLayout.Vertical),
+            shape = rememberConnectedShape(0, 2, ConnectedLayout.Vertical),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
           ) {
             SwipeDirectionPreference(
@@ -202,7 +129,7 @@ object VideoSwipePreferencesScreen : ScrollableSettingsScreen {
               action = rightAction,
               zonePercent = rightZonePercent,
               onZonePercentChange = { rightZonePreference.set(it) },
-              isAudio = editingAudio,
+              isAudio = false,
               modifier = Modifier.settingsSearchTarget(R.string.pref_video_swipe_right),
               onChange = { editingRight = true },
             )
@@ -210,7 +137,7 @@ object VideoSwipePreferencesScreen : ScrollableSettingsScreen {
         }
         item(key = "left-swipe") {
           Surface(
-            shape = rememberConnectedShape(2, 3, ConnectedLayout.Vertical),
+            shape = rememberConnectedShape(1, 2, ConnectedLayout.Vertical),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
           ) {
             SwipeDirectionPreference(
@@ -218,7 +145,7 @@ object VideoSwipePreferencesScreen : ScrollableSettingsScreen {
               action = leftAction,
               zonePercent = leftZonePercent,
               onZonePercentChange = { leftZonePreference.set(it) },
-              isAudio = editingAudio,
+              isAudio = false,
               modifier = Modifier.settingsSearchTarget(R.string.pref_video_swipe_left),
               onChange = { editingRight = false },
             )
@@ -242,7 +169,7 @@ object VideoSwipePreferencesScreen : ScrollableSettingsScreen {
         },
       ) {
         Column(Modifier.selectableGroup()) {
-          VideoSwipeAction.entries.filter { !editingAudio || it.isAudioCompatible }.forEach { action ->
+          VideoSwipeAction.entries.forEach { action ->
             Row(
               modifier =
                 Modifier

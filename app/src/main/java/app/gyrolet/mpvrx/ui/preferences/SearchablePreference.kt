@@ -672,15 +672,6 @@ object SearchablePreferences {
       )
       add(
         SearchablePreference(
-          titleRes = R.string.pref_video_swipe_separate_audio,
-          summaryRes = R.string.pref_video_swipe_separate_audio_summary,
-          keywords = listOf("swipe", "audio", "video", "music", "separate", "action"),
-          category = "Gestures",
-          screen = VideoSwipePreferencesScreen,
-        ),
-      )
-      add(
-        SearchablePreference(
           titleRes = R.string.pref_video_swipe_right,
           keywords = listOf("swipe", "video", "folder", "action", "zone", "width", "edge", "percentage"),
           category = "Gestures",

@@ -151,16 +151,11 @@ object RecentlyPlayedScreen : Screen {
         sortRecentItems(recentItems, sortType, sortOrder)
       }
     val isLoading by viewModel.isLoading.collectAsState()
-    var recentlyPlayedFilter by rememberSaveable { mutableStateOf(MediaLibraryType.Video) }
     val videoItems =
       remember(sortedRecentItems) {
         sortedRecentItems.filterNot(::isRecentlyPlayedItemAudio)
       }
-    val audioItems =
-      remember(sortedRecentItems) {
-        sortedRecentItems.filter(::isRecentlyPlayedItemAudio)
-      }
-    val filteredRecentItems = if (recentlyPlayedFilter == MediaLibraryType.Audio) audioItems else videoItems
+    val filteredRecentItems = videoItems
     val deleteDialogOpen = rememberSaveable { mutableStateOf(false) }
     val deleteFilesCheckbox = rememberSaveable { mutableStateOf(false) }
     val advancedPreferences = koinInject<AdvancedPreferences>()
@@ -233,14 +228,8 @@ object RecentlyPlayedScreen : Screen {
         }
       }
 
-    // Track scroll for FAB visibility - create per-tab states so swiping between
-    // Video/Audio doesn't share scroll position, then expose whichever pair is active.
-    val videoListState = remember { LazyListState() }
-    val videoGridState = remember { LazyGridState() }
-    val audioListState = remember { LazyListState() }
-    val audioGridState = remember { LazyGridState() }
-    val listState = if (recentlyPlayedFilter == MediaLibraryType.Audio) audioListState else videoListState
-    val gridState = if (recentlyPlayedFilter == MediaLibraryType.Audio) audioGridState else videoGridState
+    val listState = remember { LazyListState() }
+    val gridState = remember { LazyGridState() }
     app.gyrolet.mpvrx.ui.browser.fab.FabScrollHelper.trackScrollForFabVisibility(
       listState = listState,
       gridState = if (mediaLayoutMode == MediaLayoutMode.GRID) gridState else null,
@@ -248,23 +237,6 @@ object RecentlyPlayedScreen : Screen {
       expanded = isFabExpanded.value,
       onExpandedChange = { isFabExpanded.value = it },
     )
-
-    // Swipe between the Video/Audio tabs, kept in sync with the segmented buttons.
-    val pagerState = rememberPagerState(initialPage = recentlyPlayedFilter.ordinal) { MediaLibraryType.entries.size }
-    val navigateTab = rememberTabNavigation(pagerState)
-    LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress) {
-      if (!pagerState.isScrollInProgress) {
-        MediaLibraryType.entries.getOrNull(pagerState.settledPage)?.let { type ->
-          if (recentlyPlayedFilter != type) {
-            selectionManager.clear()
-            recentlyPlayedFilter = type
-          }
-        }
-      }
-    }
-    LaunchedEffect(recentlyPlayedFilter) {
-      navigateTab(recentlyPlayedFilter.ordinal)
-    }
 
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
@@ -320,38 +292,6 @@ object RecentlyPlayedScreen : Screen {
         Column(
           modifier = Modifier.fillMaxSize(),
         ) {
-          if (enableRecentlyPlayed) {
-            SingleChoiceSegmentedButtonRow(
-              modifier =
-                Modifier
-                  .fillMaxWidth()
-                  .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-              MediaLibraryType.entries.forEachIndexed { index, type ->
-                SegmentedButton(
-                  selected = recentlyPlayedFilter == type,
-                  onClick = {
-                    if (recentlyPlayedFilter != type) {
-                      selectionManager.clear()
-                      recentlyPlayedFilter = type
-                    }
-                  },
-                  shape = SegmentedButtonDefaults.itemShape(index, MediaLibraryType.entries.size),
-                  colors = themedSegmentedButtonColors(),
-                ) {
-                  Text(
-                    text =
-                      if (type == MediaLibraryType.Audio) {
-                        stringResource(R.string.ui_audio_tab)
-                      } else {
-                        stringResource(R.string.ui_videos)
-                      },
-                  )
-                }
-              }
-            }
-          }
-
           Box(
             modifier =
               Modifier
@@ -384,69 +324,52 @@ object RecentlyPlayedScreen : Screen {
                 }
               }
 
-              else -> {
-                NavigationPager(
-                  state = pagerState,
+              videoItems.isEmpty() -> {
+                Box(
                   modifier = Modifier.fillMaxSize(),
-                  allowNestedSwipes = true,
-                ) { page ->
-                  val pageType = MediaLibraryType.entries.getOrNull(page) ?: MediaLibraryType.Video
-                  val pageIsAudio = pageType == MediaLibraryType.Audio
-                  val pageItems = if (pageIsAudio) audioItems else videoItems
-                  val pageListState = if (pageIsAudio) audioListState else videoListState
-                  val pageGridState = if (pageIsAudio) audioGridState else videoGridState
-
-                  if (pageItems.isEmpty()) {
-                    Box(
-                      modifier = Modifier.fillMaxSize(),
-                      contentAlignment = Alignment.Center,
-                    ) {
-                      EmptyState(
-                        icon = Icons.RoundedFilled.History,
-                        title =
-                          if (pageIsAudio) {
-                            stringResource(R.string.ui_no_audio_found)
-                          } else {
-                            stringResource(R.string.ui_no_recently_played_videos)
-                          },
-                        message = "Items you play will appear here",
-                      )
-                    }
-                  } else {
-                    RecentItemsContent(
-                      onChanged = { coroutineScope.launch { viewModel.refresh() } },
-                      onRefresh = viewModel::refresh,
-                      recentItems = pageItems,
-                      selectionManager = selectionManager,
-                      onVideoClick = { video ->
-                        coroutineScope.launch {
-                          val playableVideo = viewModel.resolvePlayableRecentVideo(video)
-                          if (playableVideo != null) {
-                            // Always play individual videos without creating a playlist.
-                            MediaUtils.playFile(playableVideo, context, "recently_played")
-                          } else {
-                            Toast
-                              .makeText(
-                                context,
-                                context.getString(app.gyrolet.mpvrx.R.string.ui_recent_file_no_longer_exists),
-                                Toast.LENGTH_SHORT,
-                              ).show()
-                          }
-                        }
-                      },
-                      onPlaylistClick = { playlistItem ->
-                        // Navigate to playlist detail screen
-                        backStack.navigateTo(PlaylistDetailScreen(playlistItem.playlist.id))
-                      },
-                      modifier = Modifier,
-                      isInSelectionMode = selectionManager.isInSelectionMode,
-                      isAudioTab = pageIsAudio,
-                      listState = pageListState,
-                      gridState = pageGridState,
-                      availableWidthDp = contentWidthDp,
-                    )
-                  }
+                  contentAlignment = Alignment.Center,
+                ) {
+                  EmptyState(
+                    icon = Icons.RoundedFilled.History,
+                    title = stringResource(R.string.ui_no_recently_played_videos),
+                    message = "Items you play will appear here",
+                  )
                 }
+              }
+
+              else -> {
+                RecentItemsContent(
+                  onChanged = { coroutineScope.launch { viewModel.refresh() } },
+                  onRefresh = viewModel::refresh,
+                  recentItems = videoItems,
+                  selectionManager = selectionManager,
+                  onVideoClick = { video ->
+                    coroutineScope.launch {
+                      val playableVideo = viewModel.resolvePlayableRecentVideo(video)
+                      if (playableVideo != null) {
+                        // Always play individual videos without creating a playlist.
+                        MediaUtils.playFile(playableVideo, context, "recently_played")
+                      } else {
+                        Toast
+                          .makeText(
+                            context,
+                            context.getString(app.gyrolet.mpvrx.R.string.ui_recent_file_no_longer_exists),
+                            Toast.LENGTH_SHORT,
+                          ).show()
+                      }
+                    }
+                  },
+                  onPlaylistClick = { playlistItem ->
+                    // Navigate to playlist detail screen
+                    backStack.navigateTo(PlaylistDetailScreen(playlistItem.playlist.id))
+                  },
+                  modifier = Modifier,
+                  isInSelectionMode = selectionManager.isInSelectionMode,
+                  isAudioTab = false,
+                  listState = listState,
+                  gridState = gridState,
+                  availableWidthDp = contentWidthDp,
+                )
               }
             }
           }
@@ -455,7 +378,7 @@ object RecentlyPlayedScreen : Screen {
         RecentSortDialog(
           isOpen = showSortDialog,
           onDismiss = { showSortDialog = false },
-          isAudioTab = recentlyPlayedFilter == MediaLibraryType.Audio,
+          isAudioTab = false,
           availableWidthDp = contentWidthDp,
         )
 

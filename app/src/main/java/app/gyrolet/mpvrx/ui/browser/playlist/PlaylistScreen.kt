@@ -165,12 +165,10 @@ object PlaylistScreen : BottomOverlayAwareScreen {
     val layoutMode by browserPreferences.playlistView.layoutMode.collectAsState()
     val sortType = savedSortType.takeIf { it in LIBRARY_SORT_TYPES } ?: PlaylistSortType.Original
 
-    val favoriteAudioLabel = stringResource(R.string.playlist_favorite_songs)
     val favoriteVideosLabel = stringResource(R.string.playlist_favorite_videos)
 
-    var libraryType by rememberSaveable { mutableStateOf(MediaLibraryType.Video) }
+    val libraryType = MediaLibraryType.Video
     val pagerState = rememberPagerState(initialPage = 0) { 1 }
-    val navigateTab = rememberTabNavigation(pagerState)
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var isSearching by rememberSaveable { mutableStateOf(false) }
@@ -180,14 +178,13 @@ object PlaylistScreen : BottomOverlayAwareScreen {
 
     val playlistsByType =
       remember(playlistsWithCount, sortType, sortOrder) {
-        val (audio, video) = playlistsWithCount.partition { it.playlist.belongsToAudioLibrary() }
+        val video = playlistsWithCount.filterNot { it.playlist.belongsToAudioLibrary() }
         mapOf(
           MediaLibraryType.Video to arrangePlaylists(video, sortType, sortOrder),
-          MediaLibraryType.Audio to arrangePlaylists(audio, sortType, sortOrder),
         )
       }
     val visiblePlaylistsByType =
-      remember(playlistsByType, activeQuery, favoriteAudioLabel, favoriteVideosLabel) {
+      remember(playlistsByType, activeQuery, favoriteVideosLabel) {
         if (activeQuery.isEmpty()) {
           playlistsByType
         } else {
@@ -195,11 +192,7 @@ object PlaylistScreen : BottomOverlayAwareScreen {
             items.filter { item ->
               val playlist = item.playlist
               val displayName =
-                when {
-                  !playlist.isFavoritesPlaylist() -> playlist.name
-                  playlist.isAudio -> favoriteAudioLabel
-                  else -> favoriteVideosLabel
-                }
+                if (playlist.isFavoritesPlaylist()) favoriteVideosLabel else playlist.name
               displayName.contains(activeQuery, ignoreCase = true) ||
                 playlist.name.contains(activeQuery, ignoreCase = true) ||
                 playlistSourceLocation(playlist.m3uSourceUrl ?: playlist.xtreamServerUrl)
@@ -231,20 +224,9 @@ object PlaylistScreen : BottomOverlayAwareScreen {
         keyboardController?.show()
       }
     }
-    LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress) {
-      if (!pagerState.isScrollInProgress) {
-        MediaLibraryType.entries.getOrNull(pagerState.settledPage)?.let { type ->
-          if (libraryType != type) {
-            selectionManager.clear()
-            libraryType = type
-          }
-        }
-      }
-    }
-    LaunchedEffect(libraryType) { navigateTab(libraryType.ordinal) }
 
-    val listStates = remember { MediaLibraryType.entries.associateWith { LazyListState() } }
-    val gridStates = remember { MediaLibraryType.entries.associateWith { LazyGridState() } }
+    val listStates = remember { mapOf(MediaLibraryType.Video to LazyListState()) }
+    val gridStates = remember { mapOf(MediaLibraryType.Video to LazyGridState()) }
     val isRefreshing = remember { mutableStateOf(false) }
     val isFabVisible = remember { mutableStateOf(true) }
     var renameTarget by remember { mutableStateOf<PlaylistEntity?>(null) }
@@ -252,7 +234,6 @@ object PlaylistScreen : BottomOverlayAwareScreen {
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var showSortDialog by rememberSaveable { mutableStateOf(false) }
     var showPlaylistActionSheet by remember { mutableStateOf(false) }
-    var showCreateAudioDialog by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = selectionManager.isInSelectionMode || isSearching) {
       when {
@@ -330,15 +311,7 @@ object PlaylistScreen : BottomOverlayAwareScreen {
       floatingActionButton = {
         if (!selectionManager.isInSelectionMode && isFabVisible.value) {
           ExtendedFloatingActionButton(
-            onClick = {
-              if (libraryType ==
-                MediaLibraryType.Audio
-              ) {
-                showCreateAudioDialog = true
-              } else {
-                showPlaylistActionSheet = true
-              }
-            },
+            onClick = { showPlaylistActionSheet = true },
             icon = { Icon(Icons.RoundedFilled.Add, contentDescription = null) },
             text = { Text(stringResource(R.string.ui_create_playlist)) },
             modifier = FabPlacement.scaffoldButton(),
@@ -443,22 +416,6 @@ object PlaylistScreen : BottomOverlayAwareScreen {
       onCreateXtreamPlaylist = viewModel::createXtreamPlaylist,
       context = context,
     )
-
-    if (showCreateAudioDialog) {
-      PlaylistNameDialog(
-        title = stringResource(R.string.ui_create_playlist),
-        initialName = "",
-        confirmLabel = stringResource(R.string.ui_create),
-        onConfirm = { name ->
-          showCreateAudioDialog = false
-          scope.launch {
-            val id = viewModel.createPlaylist(name, isAudio = true)
-            if (id > 0) backStack.navigateTo(PlaylistDetailScreen(id.toInt()))
-          }
-        },
-        onDismiss = { showCreateAudioDialog = false },
-      )
-    }
 
     renameTarget?.let { target ->
       PlaylistNameDialog(

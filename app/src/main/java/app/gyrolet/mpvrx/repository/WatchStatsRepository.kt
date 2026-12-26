@@ -57,7 +57,8 @@ class WatchStatsRepository(
   // 15 s; re-reading and decoding the whole file each time was steady garbage during playback.
   private var cached: WatchStatsSnapshot? = null
 
-  suspend fun recordSession(item: PlaybackItem) =
+  suspend fun recordSession(item: PlaybackItem) {
+    if (item.declaredMediaKind() == DeclaredPlaybackMediaKind.AUDIO) return
     update { current ->
       val key = item.stableId.ifBlank { item.originalUri }
       val existing = current.media[key]
@@ -73,12 +74,13 @@ class WatchStatsRepository(
           ),
       )
     }
+  }
 
   suspend fun recordPlayback(
     item: PlaybackItem,
     seconds: Long,
   ) {
-    if (seconds <= 0) return
+    if (seconds <= 0 || item.declaredMediaKind() == DeclaredPlaybackMediaKind.AUDIO) return
     update { current ->
       val isAudio = item.declaredMediaKind() == DeclaredPlaybackMediaKind.AUDIO
       val key = item.stableId.ifBlank { item.originalUri }

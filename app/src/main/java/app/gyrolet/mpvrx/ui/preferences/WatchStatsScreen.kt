@@ -94,7 +94,6 @@ internal fun ProfileWatchStatistics() {
   val revision by repository.revision.collectAsStateWithLifecycle()
   val stats by produceState(WatchStatsSnapshot(), repository, revision) { value = repository.snapshot() }
   var confirmReset by rememberSaveable { mutableStateOf(false) }
-  var mediaFilter by rememberSaveable { mutableStateOf(0) }
 
   val horizontalPadding = if (isTablet) 24.dp else 16.dp
 
@@ -134,13 +133,12 @@ internal fun ProfileWatchStatistics() {
     }
 
     WatchTimeBentoCard(stats)
-    WatchSplitBentoCard(stats)
     WeeklyActivityBentoCard(stats.days)
 
     val topMedia =
-      remember(stats.media, mediaFilter) {
+      remember(stats.media) {
         stats.media.entries
-          .filter { it.value.seconds > 0 && (mediaFilter == 0 || it.value.isAudio == (mediaFilter == 2)) }
+          .filter { it.value.seconds > 0 && !it.value.isAudio }
           .sortedByDescending { it.value.seconds }
           .take(8)
           .map { it.value }
@@ -148,8 +146,6 @@ internal fun ProfileWatchStatistics() {
 
     TopMediaLeaderboardBentoCard(
       topMedia = topMedia,
-      mediaFilter = mediaFilter,
-      onFilterChange = { mediaFilter = it },
     )
   }
 
@@ -258,9 +254,9 @@ private fun WatchTimeBentoCard(stats: WatchStatsSnapshot) {
       }
 
       Text(
-        text = formatHumanDuration(stats.totalSeconds),
+        text = formatHumanDuration(stats.videoSeconds),
         style = MaterialTheme.typography.displaySmallEmphasized,
-        fontFamily = expressiveDisplayFontForText(formatHumanDuration(stats.totalSeconds)),
+        fontFamily = expressiveDisplayFontForText(formatHumanDuration(stats.videoSeconds)),
         color = MaterialTheme.colorScheme.onSurface,
       )
     }
@@ -546,12 +542,9 @@ private fun WeeklyActivityBentoCard(days: Map<String, Long>) {
   }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TopMediaLeaderboardBentoCard(
   topMedia: List<WatchMediaStats>,
-  mediaFilter: Int,
-  onFilterChange: (Int) -> Unit,
 ) {
   BentoCard(modifier = Modifier.fillMaxWidth()) {
     Column(
@@ -585,41 +578,6 @@ private fun TopMediaLeaderboardBentoCard(
             text = stringResource(R.string.watch_stats_top_media),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-          )
-        }
-      }
-
-      // A single connected horizontal selection control. Material handles selection color
-      // transitions, while shared shape tokens handle logical RTL corners.
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(AppConnectedControlShapeTokens.spacing),
-      ) {
-        listOf(
-          R.string.pref_all_sources,
-          R.string.watch_stats_video,
-          R.string.watch_stats_audio,
-        ).forEachIndexed { index, labelRes ->
-          FilterChip(
-            modifier = Modifier.weight(1f),
-            selected = mediaFilter == index,
-            onClick = { onFilterChange(index) },
-            label = {
-              Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(
-                  text = stringResource(labelRes),
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-            },
-            shape =
-              rememberConnectedShape(
-                index,
-                3,
-                ConnectedLayout.Horizontal,
-                tokens = AppConnectedControlShapeTokens,
-              ),
           )
         }
       }

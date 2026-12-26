@@ -121,7 +121,7 @@ class AddToPlaylistViewModel :
               _playlistOptions.value = emptyList()
             }
           } else {
-            repository.observeAllPlaylists(isAudio).collectLatest { playlists ->
+            repository.observeAllPlaylists(false).collectLatest { playlists ->
               _playlistOptions.value =
                 playlists
                   .sortedWith(

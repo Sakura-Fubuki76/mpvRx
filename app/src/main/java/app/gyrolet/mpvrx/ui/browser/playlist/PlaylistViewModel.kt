@@ -215,7 +215,9 @@ class PlaylistViewModel(
   }
 
   private fun visiblePlaylists(playlists: List<PlaylistEntity>): List<PlaylistEntity> =
-    repository.prioritizeUserPlaylists(playlists)
+    repository
+      .prioritizeUserPlaylists(playlists)
+      .filterNot { it.isAudio && !it.isM3uPlaylist && !it.isZipPlaylist }
 
   fun refresh(scanLocalFiles: Boolean = false): Job = refresh(scanLocalFiles, forceLocalFiles = scanLocalFiles)
 
@@ -241,7 +243,6 @@ class PlaylistViewModel(
       repository.removeDeletedZipPlaylists()
       if (scanLocalFiles) repository.discoverLocalPlaylists(force = forceLocalFiles)
       repository.getOrCreateFavoritesPlaylist(isAudio = false)
-      repository.getOrCreateFavoritesPlaylist(isAudio = true)
       repository.reclassifyAudioPlaylists()
       val playlistsFromDb = repository.getAllPlaylists()
       _playlistsWithCount.value = loadPlaylistsWithCounts(playlistsFromDb)

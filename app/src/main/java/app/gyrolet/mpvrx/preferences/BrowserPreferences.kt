@@ -227,6 +227,12 @@ class BrowserPreferences(
 
   // When deleting a folder, delete all files instead of only media files
   val deleteFolderAllContents = preferenceStore.getBoolean("delete_folder_all_contents", false)
+
+  init {
+    if (includeAudioBrowser.get()) includeAudioBrowser.set(false)
+    if (separateAudioSwipeActions.get()) separateAudioSwipeActions.set(false)
+    if (mediaLibraryType.get() != MediaLibraryType.Video) mediaLibraryType.set(MediaLibraryType.Video)
+  }
 }
 
 class BrowserPageViewPreferences internal constructor(
