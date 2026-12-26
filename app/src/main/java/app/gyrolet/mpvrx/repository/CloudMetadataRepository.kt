@@ -91,7 +91,8 @@ class CloudMetadataRepository(
     CloudTrace.event("storage.schedule", connection.id, detail = "thumbnails=$includeThumbnails force=$force treeUpgrade=$revalidateTree replacing=${previous != null}")
     previous?.job?.cancel()
     val directories = CloudDirectoryValidation()
-    val job = storageScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+    lateinit var job: kotlinx.coroutines.Job
+    job = storageScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
       try {
         android.util.Log.d("CloudBatch", "storage start connection=${connection.id}")
         val discovered = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -121,10 +122,20 @@ class CloudMetadataRepository(
             }
             // Initial indexing and explicit refresh both check all descendants, even if
             // the parent listing looks unchanged.
-            val complete = scanFolders(connection, listOf("/"), network, refreshedPath) { listed ->
-              val videos = listed.filter { video(it) && discovered.add(revision(it)) }
-              submit(videos)
+            if (storageScans[connection.id]?.job === job) {
+              _scanningConnections.update { it + connection.id }
             }
+            val complete =
+              try {
+                scanFolders(connection, listOf("/"), network, refreshedPath) { listed ->
+                  val videos = listed.filter { video(it) && discovered.add(revision(it)) }
+                  submit(videos)
+                }
+              } finally {
+                if (storageScans[connection.id]?.job === job) {
+                  _scanningConnections.update { it - connection.id }
+                }
+              }
             if (complete) indexVersions.edit().putString(indexKey, indexIdentity).apply()
             directories.finish(complete)
             val files = cachedFilesBelow(connection.id, "/")
@@ -167,7 +178,6 @@ class CloudMetadataRepository(
       }
     }
     storageScans[connection.id] = StorageScan(revision, job, directories)
-    _scanningConnections.update { it + connection.id }
     job.start()
     return directories.result
   }
