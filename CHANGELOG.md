@@ -2,6 +2,18 @@
 
 These notes are written in plain English and focus on what changed for real use.
 
+## 3.6.1
+
+**Release date:** December 26, 2026
+
+### ✨ Highlights
+
+- **Streamlined video-first app:** removed the standalone music player, mini player, music library tab, Navidrome, Audiobookshelf, lyrics & floating lyrics, audio visualizers, home-screen media widgets, and audio-only playlists/recents/watch-stats entries while preserving all video audio controls (tracks, external audio, delay, equalizer/AutoEq, passthrough, Dolby/DTS badges, background video playback, and popup player) and Room v38 database compatibility.
+- **Crisp dynamic WebDAV entry cards:** removed backdrop blur on the WebDAV entry page and refreshed each card's random cached artwork/thumbnail on every entry (including returning from anime/video libraries or switching tabs) with smooth crossfade transitions.
+- **Upstream sync:** merged latest upstream fixes (`e22e77ab9..59790ee84`).
+
+---
+
 ## 3.6.0
 
 **Release date:** December 26, 2026
