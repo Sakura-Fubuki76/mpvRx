@@ -8772,7 +8772,7 @@ class PlayerViewModel(
   }
 
   // Panel experiments are scoped to this player and never written to preferences.
-  private val _hdrPreview = MutableStateFlow(HdrPreview())
+  private val _hdrPreview = MutableStateFlow(HdrPreview(algorithm = decoderPreferences.linearToneMap.get()))
   internal val hdrPreview = _hdrPreview.asStateFlow()
   private val hdrPreviewRequests = Channel<Unit>(Channel.CONFLATED)
   private val hdrPreviewWorker by lazy {
@@ -8797,6 +8797,7 @@ class PlayerViewModel(
 
   internal fun previewHdr(value: HdrPreview) {
     if (_hdrPreview.value == value || MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.HDR_OUTPUT)) return
+    if (_hdrPreview.value.algorithm != value.algorithm) decoderPreferences.linearToneMap.set(value.algorithm)
     _hdrPreview.value = value
     hdrPreviewWorker.start()
     hdrPreviewRequests.trySend(Unit)

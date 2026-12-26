@@ -121,6 +121,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.gyrolet.mpvrx.R
+import app.gyrolet.mpvrx.presentation.components.LocalPlaybackSheets
 import app.gyrolet.mpvrx.domain.torrent.TorrentStreamingState
 import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.AiPreferences
@@ -340,6 +341,8 @@ internal fun AudioPlayerScreen(
   Box(modifier = modifier.fillMaxSize()) {
     CompositionLocalProvider(
       LocalLiquidGlassPlayerKind provides LiquidGlassPlayerKind.Audio,
+      // Music player keeps the old bottom-sheet presentation; the right-side playback
+      // overlay rail is video-only.
       LocalPlayerLiquidGlassActive provides enableLiquidGlass,
       LocalKyantPlayerBackdrop provides audioBackdrop.takeIf { enableLiquidGlass },
     ) {
@@ -970,6 +973,7 @@ fun PlayerControls(
 
     CompositionLocalProvider(
       LocalPlayerHdrOutputEnabled provides isHdrOutputEnabled,
+      LocalPlaybackSheets provides true,
       LocalPlayerLiquidGlassActive provides enableLiquidGlass,
       LocalLiquidGlassPlayerKind provides LiquidGlassPlayerKind.Video,
       LocalForceDarkPlayerButtonsBackground provides forceDarkButtonBackground,
@@ -1127,6 +1131,7 @@ fun PlayerControls(
     LocalGlassSettings provides if (enableLiquidGlass) collectGlassSettings(isHdrOutputEnabled) else null,
     LocalKyantPlayerBackdrop provides playerKyantBackdrop,
     LocalPlayerHdrOutputEnabled provides isHdrOutputEnabled,
+    LocalPlaybackSheets provides true,
     LocalPlayerLiquidGlassActive provides enableLiquidGlass,
     LocalLiquidGlassPlayerKind provides LiquidGlassPlayerKind.Video,
     LocalForceDarkPlayerButtonsBackground provides forceDarkButtonBackground,
