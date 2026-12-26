@@ -743,7 +743,7 @@ object MainScreen : Screen, TvEdgeToEdgeScreen {
                 MainTab.HOME -> FolderListScreen.Content()
                 MainTab.CLOUD ->
                   app.gyrolet.mpvrx.ui.browser.networkstreaming.CloudLibraryScreen
-                    .Content()
+                    .Content(isTabSelected = selectedTab == MainTab.CLOUD)
                 MainTab.NETWORK -> NetworkStreamingScreen.Content()
                 MainTab.JELLYFIN ->
                   app.gyrolet.mpvrx.ui.browser.jellyfin

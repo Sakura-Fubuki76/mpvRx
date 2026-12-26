@@ -3,7 +3,7 @@ package app.gyrolet.mpvrx.ui.browser.networkstreaming
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,13 +57,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.cloud.cloudMediaExtension
@@ -81,6 +82,7 @@ import app.gyrolet.mpvrx.repository.CloudMetadataRepository
 import app.gyrolet.mpvrx.repository.CloudStorageSummary
 import app.gyrolet.mpvrx.repository.NetworkRepository
 import app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight
+import app.gyrolet.mpvrx.ui.browser.MainScreen
 import app.gyrolet.mpvrx.ui.browser.dialogs.ConnectionEditorSheet
 import app.gyrolet.mpvrx.ui.browser.states.EmptyState
 import app.gyrolet.mpvrx.ui.icons.AppIcon
@@ -105,47 +107,53 @@ import org.koin.compose.koinInject
 private val CloudProtocols = setOf(NetworkProtocol.WEBDAV, NetworkProtocol.OPENLIST)
 
 /**
- * Picks one cached artwork/thumbnail per storage per app process launch so cards feel alive across
- * launches without flickering or re-rolling during navigation and recomposition.
+ * Picks a cached artwork/thumbnail per storage on every entry to the WebDAV root screen,
+ * avoiding repeating the immediately previous image when multiple cached candidates exist.
  */
 private object CloudCardBackdropCache {
-  private val sessionSeed: Long = Random.nextLong()
   private val bitmaps = ConcurrentHashMap<Long, Bitmap>()
+  private val lastKeys = ConcurrentHashMap<Long, String>()
 
   fun peek(connectionId: Long): Bitmap? = bitmaps[connectionId]?.takeUnless { it.isRecycled }
 
   fun evict(connectionId: Long) {
     bitmaps.remove(connectionId)
+    lastKeys.remove(connectionId)
   }
 
-  suspend fun resolve(
+  suspend fun resolveNext(
     context: Context,
     connection: NetworkConnection,
+    seed: Long,
     animeRepository: AnimeRepository,
     cloudMetadata: CloudMetadataRepository,
     thumbnailRepository: ThumbnailRepository,
   ): Bitmap? {
-    peek(connection.id)?.let { return it }
+    val previousKey = lastKeys[connection.id]
     val resolved =
       withContext(Dispatchers.IO) {
         if (connection.isAnime) {
-          resolveAnimeBackdrop(context, connection, animeRepository)
-            ?: resolveVideoThumbnailBackdrop(connection, cloudMetadata, thumbnailRepository)
+          resolveAnimeBackdrop(context, connection, seed, previousKey, animeRepository)
+            ?: resolveVideoThumbnailBackdrop(connection, seed, previousKey, cloudMetadata, thumbnailRepository)
         } else {
-          resolveVideoThumbnailBackdrop(connection, cloudMetadata, thumbnailRepository)
+          resolveVideoThumbnailBackdrop(connection, seed, previousKey, cloudMetadata, thumbnailRepository)
         }
       }
-    if (resolved != null && !resolved.isRecycled) {
-      bitmaps[connection.id] = resolved
+    if (resolved != null && !resolved.second.isRecycled) {
+      lastKeys[connection.id] = resolved.first
+      bitmaps[connection.id] = resolved.second
+      return resolved.second
     }
-    return resolved
+    return peek(connection.id)
   }
 
   private suspend fun resolveAnimeBackdrop(
     context: Context,
     connection: NetworkConnection,
+    seed: Long,
+    previousKey: String?,
     animeRepository: AnimeRepository,
-  ): Bitmap? {
+  ): Pair<String, Bitmap>? {
     val catalog =
       animeRepository.observe(connection.id).let { flow ->
         flow.value.takeIf { it.loaded } ?: flow.first { it.loaded }
@@ -154,7 +162,8 @@ private object CloudCardBackdropCache {
       catalog.folders.values
         .mapNotNull { binding -> binding.subjectId?.let { catalog.subjects[it] } }
         .distinctBy { it.id }
-    val shuffledSubjects = pickSessionShuffled(subjectCandidates, sessionSeed, connection.id)
+    val shuffledSubjects = pickSessionShuffled(subjectCandidates, seed, connection.id)
+    var fallback: Pair<String, Bitmap>? = null
     for (subject in shuffledSubjects) {
       val urls =
         listOf(subject.libraryCover, subject.cover, subject.detailCover, subject.artworkBackdrop)
@@ -162,17 +171,23 @@ private object CloudCardBackdropCache {
           .distinct()
       for (url in urls) {
         val bitmap = RemoteImageLoader.loadCachedOnly(context, url, maxDimensionPx = 800)
-        if (bitmap != null && !bitmap.isRecycled) return bitmap
+        if (bitmap != null && !bitmap.isRecycled) {
+          val candidate = "anime:$url" to bitmap
+          if (candidate.first != previousKey) return candidate
+          if (fallback == null) fallback = candidate
+        }
       }
     }
-    return null
+    return fallback
   }
 
   private suspend fun resolveVideoThumbnailBackdrop(
     connection: NetworkConnection,
+    seed: Long,
+    previousKey: String?,
     cloudMetadata: CloudMetadataRepository,
     thumbnailRepository: ThumbnailRepository,
-  ): Bitmap? {
+  ): Pair<String, Bitmap>? {
     val videos =
       cloudMetadata.cachedFilesBelow(connection.id, "/").filter { file ->
         !file.isDirectory && (
@@ -181,25 +196,36 @@ private object CloudCardBackdropCache {
         )
       }
     if (videos.isEmpty()) return null
-    val shuffled = pickSessionShuffled(videos, sessionSeed, connection.id)
-    val match = shuffled.firstOrNull { file -> thumbnailRepository.isNetworkThumbnailCached(connection, file) } ?: return null
-    return thumbnailRepository.getThumbnailForNetworkSource(
-      connectionId = connection.id,
-      path = match.path,
-      widthPx = 480,
-      heightPx = 300,
-      generate = false,
-      respectDisplayPreference = false,
-    )
+    val shuffled = pickSessionShuffled(videos, seed, connection.id)
+    val cachedVideos = shuffled.filter { file -> thumbnailRepository.isNetworkThumbnailCached(connection, file) }
+    val match =
+      cachedVideos.firstOrNull { file -> "video:${file.path}" != previousKey }
+        ?: cachedVideos.firstOrNull()
+        ?: return null
+    val bitmap =
+      thumbnailRepository.getThumbnailForNetworkSource(
+        connectionId = connection.id,
+        path = match.path,
+        widthPx = 480,
+        heightPx = 300,
+        generate = false,
+        respectDisplayPreference = false,
+      ) ?: return null
+    return "video:${match.path}" to bitmap
   }
 }
 
 /** The cloud counterpart of the local library root. Each selected storage keeps its own identity. */
 @Serializable
 object CloudLibraryScreen : Screen {
-  @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
   @Composable
   override fun Content() {
+    Content(isTabSelected = true)
+  }
+
+  @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+  @Composable
+  fun Content(isTabSelected: Boolean) {
     val context = LocalContext.current
     val preferences = koinInject<BrowserPreferences>()
     val appearancePreferences = koinInject<AppearancePreferences>()
@@ -241,6 +267,17 @@ object CloudLibraryScreen : Screen {
     val stack = LocalBackStack.current
     val wallpaperActive = LocalAppWallpaperActive.current
     val bottomPadding = LocalNavigationBarHeight.current + 24.dp
+    var backdropSeed by remember { mutableLongStateOf(0L) }
+    val isEntryVisible =
+      isTabSelected && (stack.lastOrNull() == MainScreen || stack.lastOrNull() == CloudLibraryScreen)
+    LifecycleResumeEffect(isEntryVisible) {
+      if (isEntryVisible) {
+        var nextSeed = Random.nextLong()
+        if (nextSeed == 0L || nextSeed == backdropSeed) nextSeed = nextSeed xor 0x5A5A5A5A5A5A5A5AL
+        backdropSeed = nextSeed
+      }
+      onPauseOrDispose { }
+    }
 
     fun openAddSheet() {
       editor = NetworkConnection(name = "", protocol = NetworkProtocol.WEBDAV, host = "", port = 80)
@@ -385,6 +422,7 @@ object CloudLibraryScreen : Screen {
                 summaries = summaries,
                 statuses = statuses,
                 scanningIds = scanningIds,
+                backdropSeed = backdropSeed,
                 wallpaperActive = wallpaperActive,
                 animeRepository = animeRepository,
                 cloudMetadata = cloudMetadata,
@@ -403,6 +441,7 @@ object CloudLibraryScreen : Screen {
                 summaries = summaries,
                 statuses = statuses,
                 scanningIds = scanningIds,
+                backdropSeed = backdropSeed,
                 wallpaperActive = wallpaperActive,
                 animeRepository = animeRepository,
                 cloudMetadata = cloudMetadata,
@@ -420,6 +459,7 @@ object CloudLibraryScreen : Screen {
                   summary = summaries[storage.id],
                   isScanning = storage.id in scanningIds,
                   error = statuses[storage.id]?.error,
+                  backdropSeed = backdropSeed,
                   wallpaperActive = wallpaperActive,
                   animeRepository = animeRepository,
                   cloudMetadata = cloudMetadata,
@@ -508,6 +548,7 @@ private fun LazyListScope.cloudStorageSection(
   summaries: Map<Long, CloudStorageSummary>,
   statuses: Map<Long, ConnectionStatus>,
   scanningIds: Set<Long>,
+  backdropSeed: Long,
   wallpaperActive: Boolean,
   animeRepository: AnimeRepository,
   cloudMetadata: CloudMetadataRepository,
@@ -544,6 +585,7 @@ private fun LazyListScope.cloudStorageSection(
       summary = summaries[storage.id],
       isScanning = storage.id in scanningIds,
       error = statuses[storage.id]?.error,
+      backdropSeed = backdropSeed,
       wallpaperActive = wallpaperActive,
       animeRepository = animeRepository,
       cloudMetadata = cloudMetadata,
@@ -604,6 +646,7 @@ private fun CloudStorageCard(
   summary: CloudStorageSummary?,
   isScanning: Boolean,
   error: String?,
+  backdropSeed: Long,
   wallpaperActive: Boolean,
   animeRepository: AnimeRepository,
   cloudMetadata: CloudMetadataRepository,
@@ -620,23 +663,24 @@ private fun CloudStorageCard(
   var backdrop by remember(connection.id, connection.isAnime) {
     mutableStateOf(CloudCardBackdropCache.peek(connection.id))
   }
+  var appliedSeed by remember(connection.id, connection.isAnime) { mutableLongStateOf(0L) }
   val hasBackdrop = backdrop != null
-  val backdropAlpha = remember(connection.id) { Animatable(if (backdrop != null) 1f else 0f) }
 
-  LaunchedEffect(connection.id, connection.isAnime, summary?.videoCount) {
-    if (backdrop == null) {
-      val resolved =
-        CloudCardBackdropCache.resolve(
-          context = context,
-          connection = connection,
-          animeRepository = animeRepository,
-          cloudMetadata = cloudMetadata,
-          thumbnailRepository = thumbnailRepository,
-        )
-      if (resolved != null) {
-        backdrop = resolved
-        backdropAlpha.animateTo(1f, tween(durationMillis = 260))
-      }
+  LaunchedEffect(connection.id, connection.isAnime, backdropSeed, summary?.videoCount) {
+    if (backdropSeed == 0L) return@LaunchedEffect
+    if (appliedSeed == backdropSeed && backdrop != null) return@LaunchedEffect
+    val resolved =
+      CloudCardBackdropCache.resolveNext(
+        context = context,
+        connection = connection,
+        seed = backdropSeed,
+        animeRepository = animeRepository,
+        cloudMetadata = cloudMetadata,
+        thumbnailRepository = thumbnailRepository,
+      )
+    appliedSeed = backdropSeed
+    if (resolved != null) {
+      backdrop = resolved
     }
   }
 
@@ -707,18 +751,20 @@ private fun CloudStorageCard(
   ) {
     Box(modifier = Modifier.fillMaxWidth()) {
       if (backdropImage != null) {
-        Image(
-          bitmap = backdropImage,
-          contentDescription = null,
-          contentScale = ContentScale.Crop,
-          filterQuality = FilterQuality.Medium,
-          modifier =
-            Modifier
-              .matchParentSize()
-              .graphicsLayer {
-                alpha = backdropAlpha.value
-              },
-        )
+        Crossfade(
+          targetState = backdropImage,
+          animationSpec = tween(durationMillis = 260),
+          label = "cloudCardBackdrop",
+          modifier = Modifier.matchParentSize(),
+        ) { currentImage ->
+          Image(
+            bitmap = currentImage,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            filterQuality = FilterQuality.Medium,
+            modifier = Modifier.fillMaxSize(),
+          )
+        }
         Box(
           modifier =
             Modifier
