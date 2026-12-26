@@ -2,6 +2,20 @@
 
 These notes are written in plain English and focus on what changed for real use.
 
+## 3.6.0
+
+**Release date:** December 26, 2026
+
+### ✨ Highlights
+
+- **Synced with upstream master (v3.5.0+)** while preserving all fork customizations, cloud/anime Room migration chains (schema v38), and Standard/Nightly build pipelines.
+- **Redesigned WebDAV library entry page:** borderless cards with subtle `2.dp` blurred backdrops randomly picked per app launch from local Bangumi covers (anime libraries) or cached video thumbnails (video libraries), direct one-tap browsing, indexed video/folder/size summaries, live indexing badge, and in-place server management.
+- **WebDAV / OpenList performance & search fixes:** 3-minute OpenList direct-URL cache, shared HTTP connection pool for WebDAV, disabled 8 MiB chunk prefetch on metadata/thumbnail probes, batched browser playback/preview queries, and instant local-index fallback when remote search is unavailable.
+- **Anime library upgrades:** Continue Watching rail, separate Watching/Completed/Unmatched filters, expanded metadata search, single-series metadata refresh, batch watched/unwatched actions, and high-quality 800px `ImageDecoder` poster decoding with a 128 MiB memory cache.
+- **WebDAV browser polish:** subtle top progress bar during background storage scans, remembered list/grid scroll positions, and localized sort/view options dialog.
+
+---
+
 ## 3.4.0 — Pulse
 
 **Release date:** December 13, 2026 · [Compare every change since 3.3.0 →](https://github.com/Riteshp2001/mpvRx/compare/v3.3.0...v3.4.0)
