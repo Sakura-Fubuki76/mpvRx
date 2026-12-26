@@ -4,6 +4,7 @@
 
 package app.gyrolet.mpvrx.ui.player.controls.components.sheets
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +49,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -58,10 +62,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.gyrolet.mpvrx.R
+import app.gyrolet.mpvrx.data.lyrics.providers.TtmlLyrics
+import app.gyrolet.mpvrx.data.lyrics.providers.lyricsFromSynced
 import app.gyrolet.mpvrx.domain.lyrics.LyricsDraft
 import app.gyrolet.mpvrx.domain.lyrics.LyricsDraftError
 import app.gyrolet.mpvrx.domain.lyrics.LyricsSourceType
 import app.gyrolet.mpvrx.presentation.components.AppAlertDialog
+import app.gyrolet.mpvrx.presentation.components.rememberTextFieldStateForValue
 import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton
 import app.gyrolet.mpvrx.presentation.components.AppDropdownMenu
 import app.gyrolet.mpvrx.presentation.components.AppDropdownMenuItem
@@ -69,6 +76,16 @@ import app.gyrolet.mpvrx.presentation.components.ConfirmDialog
 import app.gyrolet.mpvrx.presentation.components.PlayerSheet
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
+import app.gyrolet.mpvrx.ui.liquidglass.LocalKyantPlayerBackdrop
+import app.gyrolet.mpvrx.ui.liquidglass.connectedGlassRim
+import app.gyrolet.mpvrx.ui.liquidglass.drawShapeTint
+import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassActive
+import app.gyrolet.mpvrx.ui.liquidglass.liquidGlassEffects
+import app.gyrolet.mpvrx.ui.liquidglass.rememberLiquidGlassSettings
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.highlight.Highlight
+import com.kyant.backdrop.shadow.InnerShadow
+import com.kyant.backdrop.shadow.Shadow
 import app.gyrolet.mpvrx.ui.player.PlaybackPhase
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.PlayerViewModel
@@ -82,7 +99,9 @@ import app.gyrolet.mpvrx.ui.theme.animatedConnectedContainerColor
 import app.gyrolet.mpvrx.ui.theme.appPressFeedback
 import app.gyrolet.mpvrx.ui.theme.fontFamilyForText
 import app.gyrolet.mpvrx.ui.theme.rememberConnectedShape
+import app.gyrolet.mpvrx.utils.media.LyricsExporter
 import app.gyrolet.mpvrx.utils.media.LyricsUtils
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.update
 import kotlin.math.roundToLong
 import app.gyrolet.mpvrx.ui.components.AppToast as Toast
@@ -110,6 +129,10 @@ fun LyricsEditAction(
   } else {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    val backdrop = LocalKyantPlayerBackdrop.current
+    val glassEnabled = liquidGlassActive()
+    val glassSettings = rememberLiquidGlassSettings()
+    val reducedMotion = AppMotion.playerReducedMotion()
     val shape =
       rememberConnectedShape(
         connectedIndex,
@@ -118,32 +141,94 @@ fun LyricsEditAction(
         tokens = AppConnectedControlShapeTokens,
         pressed = pressed,
       )
-    Surface(
-      onClick = { viewModel.openLyricsEditor(origin) },
-      enabled = enabled,
-      shape = shape,
-      interactionSource = interactionSource,
-      color =
-        animatedConnectedContainerColor(
-          selected = false,
-          pressed = pressed,
-          enabled = enabled,
-          containerColor = MaterialTheme.colorScheme.secondaryContainer,
-        ),
-      contentColor =
-        if (enabled) {
-          MaterialTheme.colorScheme.onSecondaryContainer
-        } else {
-          MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-        },
-      modifier = modifier.appPressFeedback(interactionSource, enabled, pressedScale = 0.95f),
-    ) {
-      Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val glowStrength = if (enabled) 1f else 0.45f
+    if (glassEnabled && backdrop != null) {
+      val tintColor =
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (pressed) 0.42f else 0.34f)
+      Box(
+        modifier =
+          modifier
+            .appPressFeedback(interactionSource, enabled, pressedScale = 0.95f)
+            .drawBackdrop(
+              backdrop = backdrop,
+              shape = { shape },
+              effects = {
+                liquidGlassEffects(
+                  glassSettings,
+                  blurRadius = 8.dp.toPx(),
+                  refractionHeight = 8.dp.toPx(),
+                  refractionAmount = 14.dp.toPx(),
+                  vibrant = true,
+                  refractionEnabled = !reducedMotion,
+                )
+              },
+              highlight = {
+                glassSettings.highlight(
+                  Highlight.Ambient.copy(alpha = (if (reducedMotion) 0.28f else 0.52f) * glowStrength),
+                )
+              },
+              shadow = {
+                Shadow(radius = 3.dp, color = Color.Black.copy(alpha = 0.16f * glowStrength))
+              },
+              innerShadow = {
+                InnerShadow(radius = 2.dp, color = Color.White.copy(alpha = 0.14f * glowStrength))
+              },
+              onDrawSurface = {
+                drawShapeTint(shape, glassSettings.surfaceColor(tintColor))
+              },
+            ).connectedGlassRim(
+              shape = shape,
+              joinedAtTop = false,
+              strength = glowStrength * glassSettings.highlightStrength.coerceAtMost(1f),
+            ).clip(shape)
+            .clickable(
+              interactionSource = interactionSource,
+              indication = androidx.compose.material3.ripple(bounded = true),
+              enabled = enabled,
+              onClick = { viewModel.openLyricsEditor(origin) },
+            ),
+        contentAlignment = Alignment.Center,
+      ) {
         Icon(
           Icons.RoundedFilled.Edit,
           contentDescription = stringResource(R.string.lyrics_editor_title),
+          tint =
+            if (enabled) {
+              MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+              MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+            },
           modifier = Modifier.size(22.dp),
         )
+      }
+    } else {
+      Surface(
+        onClick = { viewModel.openLyricsEditor(origin) },
+        enabled = enabled,
+        shape = shape,
+        interactionSource = interactionSource,
+        color =
+          animatedConnectedContainerColor(
+            selected = false,
+            pressed = pressed,
+            enabled = enabled,
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+          ),
+        contentColor =
+          if (enabled) {
+            MaterialTheme.colorScheme.onSecondaryContainer
+          } else {
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+          },
+        modifier = modifier.appPressFeedback(interactionSource, enabled, pressedScale = 0.95f),
+      ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          Icon(
+            Icons.RoundedFilled.Edit,
+            contentDescription = stringResource(R.string.lyrics_editor_title),
+            modifier = Modifier.size(22.dp),
+          )
+        }
       }
     }
   }
@@ -157,7 +242,11 @@ fun LyricsEditorSheet(
   val editTarget by viewModel.lyricsEditTarget.collectAsState()
   val target = editTarget
   if (target == null) {
-    PlayerSheet(onDismiss, title = stringResource(R.string.lyrics_editor_title)) {
+    PlayerSheet(
+      onDismiss,
+      title = stringResource(R.string.lyrics_editor_title),
+      useFrostedGlass = false,
+    ) {
       Text(stringResource(R.string.lyrics_editor_unavailable), modifier = Modifier.padding(20.dp))
     }
     return
@@ -186,6 +275,8 @@ fun LyricsEditorSheet(
   val speed by PlaybackSession.propFloat["speed"].collectAsState()
   val seekable by PlaybackSession.propBoolean["seekable"].collectAsState()
   val context = LocalContext.current
+  val lyricsState by viewModel.lyricsUiState.collectAsState()
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
   val density = LocalDensity.current
   val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
   val reducedMotion = AppMotion.playerReducedMotion()
@@ -268,7 +359,9 @@ fun LyricsEditorSheet(
           IconButton(onClick = { optionsExpanded = true }, enabled = !editState.isSaving) {
             Icon(Icons.RoundedFilled.MoreVert, contentDescription = stringResource(R.string.lyrics_editor_options))
           }
-          val optionCount = if (target.hasSavedEdits) 3 else 2
+          val activeLyrics = lyricsState.lyrics
+          val canExportSidecar = activeLyrics != null && activeLyrics.isValid()
+          val optionCount = 2 + (if (canExportSidecar) 2 else 0) + (if (target.hasSavedEdits) 1 else 0)
           AppDropdownMenu(optionsExpanded, onDismissRequest = { optionsExpanded = false }) {
             AppDropdownMenuItem(
               text = { Text(stringResource(R.string.lyrics_editor_paste)) },
@@ -279,9 +372,68 @@ fun LyricsEditorSheet(
                 pasteDialog = true
               },
             )
+            var nextIndex = 1
+            if (canExportSidecar) {
+              val exportIndex = nextIndex++
+              AppDropdownMenuItem(
+                text = { Text(stringResource(R.string.lyrics_save_sidecar)) },
+                index = exportIndex,
+                itemCount = optionCount,
+                onClick = {
+                  optionsExpanded = false
+                  scope.launch {
+                    LyricsExporter
+                      .saveSidecar(context, target.mediaPath, activeLyrics)
+                      .onSuccess { file ->
+                        android.widget.Toast
+                          .makeText(
+                            context,
+                            context.getString(R.string.lyrics_save_sidecar_success, file.name),
+                            android.widget.Toast.LENGTH_SHORT,
+                          ).show()
+                      }.onFailure { error ->
+                        android.widget.Toast
+                          .makeText(
+                            context,
+                            context.getString(R.string.lyrics_save_sidecar_failed, error.message ?: "error"),
+                            android.widget.Toast.LENGTH_SHORT,
+                          ).show()
+                      }
+                  }
+                },
+              )
+              val embedIndex = nextIndex++
+              AppDropdownMenuItem(
+                text = { Text(stringResource(R.string.lyrics_embed_file)) },
+                index = embedIndex,
+                itemCount = optionCount,
+                onClick = {
+                  optionsExpanded = false
+                  scope.launch {
+                    LyricsExporter
+                      .embedInAudioFile(context, target.mediaPath, activeLyrics)
+                      .onSuccess { summary ->
+                        android.widget.Toast
+                          .makeText(
+                            context,
+                            context.getString(R.string.lyrics_embed_success, summary),
+                            android.widget.Toast.LENGTH_SHORT,
+                          ).show()
+                      }.onFailure { error ->
+                        android.widget.Toast
+                          .makeText(
+                            context,
+                            context.getString(R.string.lyrics_embed_failed, error.message ?: "error"),
+                            android.widget.Toast.LENGTH_SHORT,
+                          ).show()
+                      }
+                  }
+                },
+              )
+            }
             AppDropdownMenuItem(
               text = { Text(stringResource(R.string.lyrics_editor_clear_times)) },
-              index = 1,
+              index = nextIndex++,
               itemCount = optionCount,
               enabled = draft.lines.any { it.timeMs != null },
               onClick = {
@@ -294,7 +446,7 @@ fun LyricsEditorSheet(
                 text = {
                   Text(stringResource(R.string.lyrics_editor_restore_title), color = MaterialTheme.colorScheme.error)
                 },
-                index = 2,
+                index = nextIndex,
                 itemCount = optionCount,
                 onClick = {
                   optionsExpanded = false
@@ -334,6 +486,11 @@ fun LyricsEditorSheet(
           val lineInteraction = remember { MutableInteractionSource() }
           val linePressed by lineInteraction.collectIsPressedAsState()
           val lineLabel = stringResource(R.string.lyrics_editor_line, index + 1)
+          val lineTextFieldState =
+            rememberTextFieldStateForValue(line.text) { text ->
+              viewModel.lyricsEditDraft.update { it.editText(index, text) }
+              validationError = null
+            }
           Surface(
             onClick = { selected = index },
             enabled = !editState.isSaving,
@@ -402,13 +559,14 @@ fun LyricsEditorSheet(
                 )
               }
               BasicTextField(
-                value = line.text,
-                onValueChange = { text ->
-                  viewModel.lyricsEditDraft.update { it.editText(index, text) }
-                  validationError = null
-                },
+                state = lineTextFieldState,
                 enabled = !editState.isSaving,
-                maxLines = if (selected == index) 4 else 2,
+                lineLimits =
+                  if (selected == index) {
+                    TextFieldLineLimits.MultiLine(1, 4)
+                  } else {
+                    TextFieldLineLimits.MultiLine(1, 2)
+                  },
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 textStyle =
                   MaterialTheme.typography.bodyLarge.copy(
@@ -427,7 +585,7 @@ fun LyricsEditorSheet(
                     .padding(horizontal = 8.dp, vertical = 12.dp)
                     .onFocusChanged { if (it.isFocused) selected = index }
                     .semantics { contentDescription = lineLabel },
-                decorationBox = { field ->
+                decorator = TextFieldDecorator { field ->
                   Box {
                     if (line.text.isEmpty()) {
                       Text(
@@ -684,11 +842,11 @@ fun LyricsEditorSheet(
       title = { Text(stringResource(R.string.lyrics_editor_paste)) },
       text = {
         OutlinedTextField(
-          value = pasteText,
-          onValueChange = {
-            viewModel.lyricsEditPasteText.value = it
-            pasteError = false
-          },
+          state =
+            rememberTextFieldStateForValue(pasteText) {
+              viewModel.lyricsEditPasteText.value = it
+              pasteError = false
+            },
           modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 320.dp),
           label = { Text(stringResource(R.string.lyrics_editor_paste_hint)) },
           isError = pasteError,
@@ -703,8 +861,16 @@ fun LyricsEditorSheet(
       confirmButton = {
         AppDialogTextButton(
           onClick = {
-            val imported = LyricsUtils.parseLyrics(pasteText, LyricsSourceType.LOCAL)
-            if (!imported.isValid()) {
+            // A pasted TTML document keeps its word timings instead of importing as raw XML text.
+            val imported =
+              if (TtmlLyrics.looksLike(pasteText)) {
+                TtmlLyrics.parse(pasteText)?.let { lines ->
+                  lyricsFromSynced(lines, sourceType = LyricsSourceType.LOCAL, areFromRemote = false)
+                }
+              } else {
+                LyricsUtils.parseLyrics(pasteText, LyricsSourceType.LOCAL)
+              }
+            if (imported == null || !imported.isValid()) {
               pasteError = true
             } else {
               viewModel.lyricsEditDraft.value = LyricsDraft.from(imported)
@@ -724,16 +890,16 @@ fun LyricsEditorSheet(
       title = { Text(stringResource(R.string.lyrics_editor_edit_time)) },
       text = {
         OutlinedTextField(
-          value = timeText,
-          onValueChange = {
-            if (it.length <= 64) {
-              timeText = it
-              timeError = false
-            } else {
-              timeError = true
-            }
-          },
-          singleLine = true,
+          state =
+            rememberTextFieldStateForValue(timeText) {
+              if (it.length <= 64) {
+                timeText = it
+                timeError = false
+              } else {
+                timeError = true
+              }
+            },
+          lineLimits = TextFieldLineLimits.SingleLine,
           label = { Text(stringResource(R.string.lyrics_editor_time_hint)) },
           isError = timeError,
           supportingText = { if (timeError) Text(stringResource(R.string.lyrics_editor_time_invalid)) },

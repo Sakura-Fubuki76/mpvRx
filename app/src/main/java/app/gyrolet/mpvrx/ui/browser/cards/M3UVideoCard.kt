@@ -196,8 +196,11 @@ fun M3UVideoCard(
         )
       }
 
-    val thumbnailKey =
-      remember(actualVideo, url, thumbWidthPx, thumbHeightPx, isNetwork, networkReference) {
+    var thumbnailKey by remember(actualVideo, url, thumbWidthPx, thumbHeightPx, isNetwork, networkReference) {
+      mutableStateOf<String?>(null)
+    }
+    LaunchedEffect(actualVideo, url, thumbWidthPx, thumbHeightPx, isNetwork, networkReference) {
+      thumbnailKey = withContext(Dispatchers.IO) {
         if (networkReference != null) {
           "network-m3u|${networkReference.connectionId}|${networkReference.path.value}|$thumbWidthPx|$thumbHeightPx"
         } else if (isNetwork) {
@@ -206,9 +209,11 @@ fun M3UVideoCard(
           thumbnailRepository.thumbnailKey(actualVideo, thumbWidthPx, thumbHeightPx)
         }
       }
+    }
 
     LaunchedEffect(thumbnailKey) {
-      thumbnailRepository.thumbnailReadyKeys.filter { it == thumbnailKey }.collect {
+      val key = thumbnailKey ?: return@LaunchedEffect
+      thumbnailRepository.thumbnailReadyKeys.filter { it == key }.collect {
         thumbnail =
           if (networkReference != null) {
             thumbnailRepository.getThumbnailForNetworkSource(
@@ -220,16 +225,13 @@ fun M3UVideoCard(
           } else if (isNetwork) {
             thumbnailRepository.getThumbnailForNetworkPath(url, thumbWidthPx, thumbHeightPx)
           } else {
-            thumbnailRepository.getThumbnailFromMemory(
-              actualVideo,
-              thumbWidthPx,
-              thumbHeightPx,
-            )
+            thumbnailRepository.peekThumbnailFromMemory(actualVideo, thumbWidthPx, thumbHeightPx)
           }
       }
     }
 
     LaunchedEffect(thumbnailKey) {
+      if (thumbnailKey == null) return@LaunchedEffect
       thumbnail =
         withContext(Dispatchers.IO) {
           if (networkReference != null) {

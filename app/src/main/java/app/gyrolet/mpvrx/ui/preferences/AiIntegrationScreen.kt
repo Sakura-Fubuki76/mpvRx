@@ -49,8 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.AiPreferences
@@ -75,6 +74,7 @@ import me.zhanghai.compose.preference.TextFieldPreference
 import org.koin.compose.koinInject
 import app.gyrolet.mpvrx.presentation.components.AppAlertDialog as AlertDialog
 import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton as TextButton
+import app.gyrolet.mpvrx.presentation.components.AppSecureTextField
 import app.gyrolet.mpvrx.presentation.components.AppTextField as TextField
 import app.gyrolet.mpvrx.ui.components.AppToast as Toast
 import app.gyrolet.mpvrx.ui.preferences.components.AppListPreference as ListPreference
@@ -309,7 +309,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
           modifier =
             Modifier
               .fillMaxSize()
-              .padding(padding)
+              .settingsScaffoldPadding(padding)
               .then(settingsHighlight),
         ) {
           item {
@@ -335,7 +335,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                 summary = {
                   Text(
                     if (enabled) "AI features are active" else "AI features are disabled",
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
               )
@@ -372,7 +372,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                       )
                     },
                     summary = {
-                      Text(provider.displayName, color = MaterialTheme.colorScheme.outline)
+                      Text(provider.displayName, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     },
                   )
                 }
@@ -500,7 +500,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                             apiKeyInfo.hint,
                             color =
                               if (isCustomProvider) {
-                                MaterialTheme.colorScheme.outline
+                                MaterialTheme.colorScheme.onSurfaceVariant
                               } else {
                                 MaterialTheme.colorScheme.error
                               },
@@ -509,25 +509,20 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                           Text(
                             androidx.compose.ui.res
                               .stringResource(app.gyrolet.mpvrx.R.string.pref_api_key_saved),
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                           )
                         }
                       },
                       textField = { value, onValueChange, _ ->
                         Column {
                           Text(stringResource(R.string.pref_paste_api_key, apiKeyInfo.title))
-                          TextField(
+                          AppSecureTextField(
                             value = value,
                             onValueChange = onValueChange,
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = { Text(apiKeyInfo.placeholder) },
-                            singleLine = true,
-                            visualTransformation =
-                              if (showApiKey) {
-                                VisualTransformation.None
-                              } else {
-                                PasswordVisualTransformation()
-                              },
+                            textObfuscationMode =
+                              if (showApiKey) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
                           )
                         }
                       },
@@ -676,7 +671,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                             } else {
                               stringResource(R.string.pref_custom_openai_model_summary)
                             },
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                           )
                         },
                         textField = { value, onValueChange, _ ->
@@ -806,7 +801,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                                 "Tap to select a model"
                               },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                           )
                         }
                         if (selectedModel.isNotBlank()) {
@@ -819,7 +814,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                         Icon(
                           Icons.RoundedFilled.ArrowDropDown,
                           contentDescription = null,
-                          tint = MaterialTheme.colorScheme.outline,
+                          tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                       }
                     }
@@ -841,7 +836,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                           stringResource(R.string.ui_fetch_models_hint, provider.displayName)
                         },
                       style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                       modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
                   }
@@ -999,7 +994,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                     Text(
                       androidx.compose.ui.res
                         .stringResource(app.gyrolet.mpvrx.R.string.pref_ai_rename_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -1020,7 +1015,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                     Text(
                       androidx.compose.ui.res
                         .stringResource(app.gyrolet.mpvrx.R.string.pref_ai_search_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -1055,7 +1050,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                     Text(
                       androidx.compose.ui.res
                         .stringResource(app.gyrolet.mpvrx.R.string.pref_stt_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -1066,6 +1061,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                   ListPreference(
                     modifier = Modifier.settingsSearchTarget(R.string.pref_stt_output_format_title),
                     value = subtitleGenerationOutputFormat,
+                    enabled = realtimeSubsEnabled,
                     onValueChange = { preferences.subtitleGenerationOutputFormat.set(it) },
                     values = listOf("srt", "vtt"),
                     valueToText = {
@@ -1081,7 +1077,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                     summary = {
                       Text(
                         subtitleGenerationOutputFormat.uppercase(),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     },
                   )
@@ -1093,6 +1089,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                   ListPreference(
                     modifier = Modifier.settingsSearchTarget(R.string.pref_stt_provider_title),
                     value = sttProvider,
+                    enabled = realtimeSubsEnabled,
                     onValueChange = preferences.sttProvider::set,
                     values = sttProviders,
                     valueToText = {
@@ -1109,7 +1106,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                       Text(
                         androidx.compose.ui.res
                           .stringResource(app.gyrolet.mpvrx.R.string.pref_stt_provider_summary),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     },
                   )
@@ -1137,6 +1134,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                   ListPreference(
                     modifier = Modifier.settingsSearchTarget(R.string.pref_audio_language_title),
                     value = sttLanguage,
+                    enabled = realtimeSubsEnabled,
                     onValueChange = { preferences.sttLanguage.set(it) },
                     values =
                       listOf(
@@ -1193,7 +1191,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                     summary = {
                       Text(
                         if (sttLanguage.isBlank()) "Auto-detect speech language" else sttLanguage.uppercase(),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     },
                   )
@@ -1231,7 +1229,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                       androidx.compose.ui.res.stringResource(
                         app.gyrolet.mpvrx.R.string.pref_enable_translation_summary,
                       ),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -1272,7 +1270,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                       } else {
                         "Built-in AI instructions will be used"
                       },
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -1302,7 +1300,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                           app.gyrolet.mpvrx.R.string.pref_custom_prompts_description,
                         ),
                       style = MaterialTheme.typography.bodySmall,
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
                     TextField(
@@ -1384,7 +1382,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                             app.gyrolet.mpvrx.R.string.pref_legacy_prompt_info,
                           ),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     }
                   }
@@ -1558,13 +1556,17 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                 "Tap to select STT model"
               },
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.outline,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
         if (isLoadingStt) {
           CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
         } else {
-          Icon(Icons.RoundedFilled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
+          Icon(
+            Icons.RoundedFilled.ArrowDropDown,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
         }
       }
     }
@@ -1608,7 +1610,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
             app.gyrolet.mpvrx.R.string.ui_when_translating_subtitles_if_1_language_is_configured_it_transl,
           ),
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.outline,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
 
       if (selectedCodes.isEmpty()) {
@@ -1742,7 +1744,7 @@ object AiIntegrationScreen : ScrollableSettingsScreen {
                         alpha = 0.8f,
                       )
                     } else {
-                      MaterialTheme.colorScheme.outline
+                      MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
               }

@@ -4,7 +4,17 @@ on:
   push:
     branches:
       - master
+    paths-ignore:
+      - '*.md'
+      - '**/*.md'
+      - 'website/**'
+      - 'fastlane/**'
   pull_request:
+    paths-ignore:
+      - '*.md'
+      - '**/*.md'
+      - 'website/**'
+      - 'fastlane/**'
   workflow_dispatch:
     inputs:
       rollback_sha:
@@ -132,7 +142,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          # Pull requests only read the cache; master writes it for later runs.
+          cache-read-only: ${{ github.ref != 'refs/heads/master' }}
 
       - name: Install compile SDK
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2"'
@@ -148,7 +163,7 @@ jobs:
           if [[ -n "$CI_UPDATE_CODE" ]]; then
             update_args+=("-PciUpdateBaseCode=$CI_UPDATE_CODE" "-PciStableVersion=$CI_STABLE_VERSION")
           fi
-          ./gradlew assembleStandardRelease "${update_args[@]}" --stacktrace --no-daemon --max-workers=2
+          ./gradlew assembleStandardRelease "${update_args[@]}" --build-cache --stacktrace --no-daemon --max-workers=2
 
       - name: Sign APKs when signing secrets are available
         id: sign

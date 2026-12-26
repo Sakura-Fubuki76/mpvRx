@@ -358,18 +358,22 @@ internal object PlayerSheetTransitions {
     if (miniPlacement?.owner === owner) miniPlacement = null
   }
 
-  /** Replays the app's existing wallpaper recording behind a moving navigation page. */
+  /**
+   * Replays the app's existing wallpaper recording behind a moving navigation page. [origin] is
+   * the page's top-left in window coordinates: the recording spans the whole window while the
+   * page can be inset by the system bars, so it is aligned to the page rather than requiring
+   * equal sizes (a mismatch used to fall back to an opaque colour and hide the background for
+   * the whole transition).
+   */
   fun drawAppWallpaper(
     scope: DrawScope,
     hostView: View,
     fallbackColor: Color,
+    origin: Offset = Offset.Zero,
   ) = with(scope) {
     val capture = wallpaper?.capture
-    if (capture?.isRecorded == true &&
-      capture.view.rootView === hostView.rootView &&
-      capture.layer.size.toSize() == size
-    ) {
-      drawLayer(capture.layer)
+    if (capture?.isRecorded == true && capture.view.rootView === hostView.rootView) {
+      translate(left = -origin.x, top = -origin.y) { drawLayer(capture.layer) }
     } else {
       drawRect(fallbackColor)
     }
@@ -510,11 +514,6 @@ internal object PlayerSheetTransitions {
   /** The finishing player keeps its resting mini pose on screen until its window is gone. */
   fun holdParked(id: Long) {
     if (motion?.id == id) cancelTimeout()
-  }
-
-  /** Undoes a collapse, e.g. when the playback service could not take over. */
-  fun reverseCollapse() {
-    motion?.takeIf { it.destination == PlayerSheetDestination.MINI }?.let { reverse(it.id) }
   }
 
   private fun reverse(id: Long) {

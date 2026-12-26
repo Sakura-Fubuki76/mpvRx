@@ -367,7 +367,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
           modifier =
             Modifier
               .fillMaxSize()
-              .padding(padding)
+              .settingsScaffoldPadding(padding)
               .then(settingsHighlight),
         ) {
           // Backup & Restore Section
@@ -412,7 +412,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                     } else {
                       stringResource(R.string.pref_auto_backup_summary)
                     },
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
               )
@@ -426,14 +426,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       text = stringResource(R.string.pref_export_settings_summary),
-                      color = MaterialTheme.colorScheme.outline,
-                    )
-                  },
-                  icon = {
-                    Icon(
-                      Icons.RoundedFilled.FileUpload,
-                      contentDescription = null,
-                      tint = MaterialTheme.colorScheme.primary,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   onClick = {
@@ -451,14 +444,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       text = stringResource(R.string.pref_import_settings_summary),
-                      color = MaterialTheme.colorScheme.outline,
-                    )
-                  },
-                  icon = {
-                    Icon(
-                      Icons.RoundedFilled.FileDownload,
-                      contentDescription = null,
-                      tint = MaterialTheme.colorScheme.primary,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   onClick = {
@@ -491,18 +477,12 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                         } else {
                           stringResource(R.string.pref_base_storage_folder_summary)
                         },
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                     )
                   },
-                  icon = {
-                    Icon(
-                      Icons.RoundedFilled.Folder,
-                      contentDescription = null,
-                      tint = MaterialTheme.colorScheme.primary,
-                    )
-                  },
+                  action = PreferenceAction.Dialog,
                   onClick = { storageRootPicker.launch(null) },
                 )
               }
@@ -512,13 +492,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                 ExpressivePreferenceItem {
                   Preference(
                     title = { Text(stringResource(R.string.pref_clear_storage_root_title)) },
-                    icon = {
-                      Icon(
-                        Icons.RoundedFilled.Clear,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                      )
-                    },
+                    action = PreferenceAction.None,
                     onClick = {
                       if (subtitlesPreferences.fontsFolder.get() == baseStorageFolder) {
                         subtitlesPreferences.fontsFolder.set("")
@@ -584,9 +558,12 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     val firstLine = mpvConf.lines().firstOrNull()
                     if (firstLine != null && firstLine.isNotBlank()) {
-                      Text(firstLine, color = MaterialTheme.colorScheme.outline)
+                      Text(firstLine, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                      Text(stringResource(R.string.pref_config_edit_summary), color = MaterialTheme.colorScheme.outline)
+                      Text(
+                        stringResource(R.string.pref_config_edit_summary),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
                     }
                   },
                   onClick = {
@@ -611,9 +588,12 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     val firstLine = inputConf.lines().firstOrNull()
                     if (firstLine != null && firstLine.isNotBlank()) {
-                      Text(firstLine, color = MaterialTheme.colorScheme.outline)
+                      Text(firstLine, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
-                      Text(stringResource(R.string.pref_config_edit_summary), color = MaterialTheme.colorScheme.outline)
+                      Text(
+                        stringResource(R.string.pref_config_edit_summary),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
                     }
                   },
                   onClick = {
@@ -645,7 +625,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                 summary = {
                   Text(
                     stringResource(R.string.pref_enable_lua_scripts_summary),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
               )
@@ -661,22 +641,22 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                       mpvConfStorageLocation.isBlank() || !enableLuaScripts ->
                         Text(
                           stringResource(R.string.pref_manage_scripts_summary_disabled),
-                          color = MaterialTheme.colorScheme.outline,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                       selectedScripts.isEmpty() ->
                         Text(
                           stringResource(R.string.pref_manage_scripts_summary_none),
-                          color = MaterialTheme.colorScheme.outline,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                       selectedScripts.size == 1 ->
                         Text(
                           stringResource(R.string.pref_manage_scripts_summary_singular),
-                          color = MaterialTheme.colorScheme.outline,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                       else ->
                         Text(
                           stringResource(R.string.pref_manage_scripts_summary_plural, selectedScripts.size),
-                          color = MaterialTheme.colorScheme.outline,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                   },
@@ -696,7 +676,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                     summary = {
                       Text(
                         stringResource(R.string.pref_custom_buttons_summary),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     },
                     onClick = {
@@ -732,7 +712,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       text = currentAppLanguage.displayName(context),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -774,7 +754,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                 summary = {
                   Text(
                     stringResource(R.string.pref_advanced_enable_recently_played_summary),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
               )
@@ -796,11 +776,11 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                       Text(
                         stringResource(R.string.pref_advanced_clear_playback_history_confirm_subtitle),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                       Text(
                         playbackHistorySummary,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                       )
                     }
@@ -908,15 +888,16 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                     Column {
                       Text(
                         text = stringResource(R.string.pref_config_cache_summary),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                       Text(
                         text = stringResource(R.string.pref_config_cache_size, sizeStr),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                       )
                     }
                   },
+                  action = PreferenceAction.None,
                   onClick = {
                     scope.launch(Dispatchers.IO) {
                       runCatching {
@@ -970,11 +951,11 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                     Column {
                       Text(
                         text = stringResource(R.string.pref_thumbnail_cache_summary),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                       Text(
                         text = stringResource(R.string.pref_thumbnail_cache_size, sizeStr),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                       )
                     }
@@ -1033,9 +1014,10 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                     val sizeStr = formatFileSize(fontsCacheSize)
                     Text(
                       text = stringResource(R.string.pref_fonts_cache_size, sizeStr, fontsFileCount),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
+                  action = PreferenceAction.None,
                   onClick = {
                     scope.launch(Dispatchers.IO) {
                       val fontsDir = File(context.filesDir, "font-bank")
@@ -1096,7 +1078,23 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                 summary = {
                   Text(
                     stringResource(R.string.pref_advanced_verbose_logging_summary),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                },
+              )
+
+              PreferenceDivider()
+
+              val uiDiagnosticsEnabled by preferences.uiDiagnosticsEnabled.collectAsState()
+              SwitchPreference(
+                modifier = Modifier.settingsSearchTarget(R.string.pref_advanced_ui_diagnostics_title),
+                value = uiDiagnosticsEnabled,
+                onValueChange = preferences.uiDiagnosticsEnabled::set,
+                title = { Text(stringResource(R.string.pref_advanced_ui_diagnostics_title)) },
+                summary = {
+                  Text(
+                    stringResource(R.string.pref_advanced_ui_diagnostics_summary),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
               )
@@ -1107,6 +1105,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                 SliderPreference(
                   modifier = Modifier.settingsSearchTarget(R.string.pref_debug_log_size_title),
                   value = debugLogSizeMb.toFloat(),
+                  enabled = verboseLogging,
                   onValueChange = { value -> preferences.debugLogSizeMb.set(value.toInt().coerceIn(1, 10)) },
                   sliderValue = debugLogSizeMb.toFloat(),
                   onSliderValueChange = { value -> preferences.debugLogSizeMb.set(value.toInt().coerceIn(1, 10)) },
@@ -1114,7 +1113,7 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       stringResource(R.string.pref_debug_log_size_summary, debugLogSizeMb),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                   valueRange = 1f..10f,
@@ -1131,9 +1130,10 @@ object AdvancedPreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       stringResource(R.string.pref_advanced_dump_logs_summary),
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
+                  action = PreferenceAction.None,
                   onClick = {
                     scope.launch(Dispatchers.IO) {
                       val deviceInfo = CrashActivity.collectDeviceInfo()

@@ -39,14 +39,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButtonMenu
-import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.ToggleFloatingActionButton
-import androidx.compose.material3.ToggleFloatingActionButtonDefaults.animateIcon
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
@@ -111,9 +108,13 @@ import app.gyrolet.mpvrx.ui.browser.dialogs.VideoCompressorOverlay
 import app.gyrolet.mpvrx.ui.browser.dialogs.rememberBrowserSortDialogOpen
 import app.gyrolet.mpvrx.ui.browser.dialogs.rememberSelectionInfoAction
 import app.gyrolet.mpvrx.ui.browser.dialogs.toPlaylistCandidates
+import app.gyrolet.mpvrx.ui.browser.fab.AppFabMenuItem
+import app.gyrolet.mpvrx.ui.browser.fab.AppToggleFab
+import app.gyrolet.mpvrx.ui.browser.fab.AppToggleFabIcon
 import app.gyrolet.mpvrx.ui.browser.fab.FabPlacement
 import app.gyrolet.mpvrx.ui.browser.fab.FabScrollHelper
 import app.gyrolet.mpvrx.ui.browser.selection.rememberSelectionManager
+import app.gyrolet.mpvrx.ui.browser.selection.SelectionManager
 import app.gyrolet.mpvrx.ui.browser.sheets.PlayLinkSheet
 import app.gyrolet.mpvrx.ui.browser.states.EmptyState
 import app.gyrolet.mpvrx.ui.browser.states.LoadingState
@@ -288,11 +289,12 @@ fun FileSystemBrowserScreen(path: String? = null) {
   // Animation duration for responsive slide animations
   val animationDuration = 200
 
-  val videos = items.filterIsInstance<FileSystemItem.VideoFile>().map { it.video }
+  val videos =
+    remember(items) { items.filterIsInstance<FileSystemItem.VideoFile>().map { it.video } }
 
   val selectionManager =
     rememberSelectionManager(
-      items = items,
+      items = if (isSearching) searchResults else items,
       getId = ::fileSystemSelectionId,
       onDeleteItems = { selectedItems, _ ->
         viewModel.deleteItems(selectedItems)
@@ -312,12 +314,17 @@ fun FileSystemBrowserScreen(path: String? = null) {
       onOperationComplete = { viewModel.refreshAfterOperation() },
     )
 
-  val selectedItems = selectionManager.getSelectedItems()
-  val selectedFolders = selectedItems.filterIsInstance<FileSystemItem.Folder>()
-  val selectedVideos = selectedItems.filterIsInstance<FileSystemItem.VideoFile>().map { it.video }
+  val selectedItems =
+    remember(selectionManager.state, items) { selectionManager.getSelectedItems() }
+  val selectedFolders =
+    remember(selectedItems) { selectedItems.filterIsInstance<FileSystemItem.Folder>() }
+  val selectedVideos =
+    remember(selectedItems) {
+      selectedItems.filterIsInstance<FileSystemItem.VideoFile>().map { it.video }
+    }
   val isInSelectionMode = selectionManager.isInSelectionMode
   val selectedCount = selectionManager.selectedCount
-  val totalCount = items.size
+  val totalCount = if (isSearching) searchResults.size else items.size
   val onlyVideosSelected = selectedVideos.isNotEmpty() && selectedFolders.isEmpty()
   val foldersBlacklistedMessage = stringResource(app.gyrolet.mpvrx.R.string.pref_folders_blacklisted)
   val showSelectionInfo =
@@ -353,6 +360,7 @@ fun FileSystemBrowserScreen(path: String? = null) {
   LaunchedEffect(isInSelectionMode) {
     if (isInSelectionMode) {
       // Entering selection mode: Hide bottom navigation immediately, then show floating bar
+      keyboardController?.hide()
       showBottomNavigation = false
       showFloatingBottomBar = true
     } else {
@@ -585,7 +593,7 @@ fun FileSystemBrowserScreen(path: String? = null) {
         app.gyrolet.mpvrx.ui.theme
           .wallpaperAwareBackgroundColor(),
       topBar = {
-        if (isSearching) {
+        if (isSearching && !isInSelectionMode) {
           // Search mode - show search bar instead of top bar
           InlineSearchBar(
             query = searchQuery,
@@ -708,145 +716,6 @@ fun FileSystemBrowserScreen(path: String? = null) {
           )
         }
       },
-      floatingActionButton = {
-        if (isAppRoot) {
-          val isFabShouldBeVisible =
-            showQuickPlayFab &&
-              !isInSelectionMode &&
-              isFabVisible.value &&
-              !app.gyrolet.mpvrx.ui.browser.MainScreen
-                .getPermissionDeniedState()
-
-          FloatingActionButtonMenu(
-            modifier = FabPlacement.scaffoldMenu(),
-            expanded = isFabExpanded.value && !quickPlayFabDirect,
-            button = {
-              TooltipBox(
-                positionProvider =
-                  TooltipDefaults.rememberTooltipPositionProvider(
-                    if (isFabExpanded.value && !quickPlayFabDirect) {
-                      TooltipAnchorPosition.Start
-                    } else {
-                      TooltipAnchorPosition.Above
-                    },
-                  ),
-                tooltip = {
-                  PlainTooltip {
-                    Text(
-                      androidx.compose.ui.res
-                        .stringResource(app.gyrolet.mpvrx.R.string.ui_toggle_menu),
-                    )
-                  }
-                },
-                state = rememberTooltipState(),
-              ) {
-                ToggleFloatingActionButton(
-                  modifier =
-                    Modifier
-                      .animateFloatingActionButton(
-                        visible = isFabShouldBeVisible,
-                        alignment = Alignment.BottomEnd,
-                      ).focusableWhen(isFabShouldBeVisible),
-                  checked = isFabExpanded.value && !quickPlayFabDirect,
-                  onCheckedChange = {
-                    if (quickPlayFabDirect) {
-                      coroutineScope.launch {
-                        val lastPlayed =
-                          app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
-                            .getLastPlayedEntity()
-                        if (lastPlayed != null) {
-                          MediaUtils.playFile(
-                            source = lastPlayed.filePath,
-                            context = context,
-                            launchSource = "quick_play_fab",
-                            title =
-                              lastPlayed.videoTitle?.takeIf { it.isNotBlank() }
-                                ?: lastPlayed.fileName.takeIf { it.isNotBlank() },
-                          )
-                        }
-                      }
-                    } else {
-                      isFabExpanded.value = !isFabExpanded.value
-                    }
-                  },
-                ) {
-                  val imageVector by remember {
-                    derivedStateOf {
-                      if (checkedProgress > 0.5f &&
-                        !quickPlayFabDirect
-                      ) {
-                        Icons.RoundedFilled.Close
-                      } else {
-                        Icons.RoundedFilled.PlayArrow
-                      }
-                    }
-                  }
-                  Icon(
-                    imageVector = imageVector,
-                    contentDescription = null,
-                    modifier = Modifier.animateIcon({ if (quickPlayFabDirect) 0f else checkedProgress }),
-                  )
-                }
-              }
-            },
-          ) {
-            if (!quickPlayFabDirect) {
-              FloatingActionButtonMenuItem(
-                onClick = {
-                  isFabExpanded.value = false
-                  filePicker.launch(FileTypeUtils.videoPickerMimeTypes())
-                },
-                icon = { Icon(Icons.RoundedFilled.FileOpen, contentDescription = null) },
-                text = {
-                  Text(
-                    text =
-                      androidx.compose.ui.res
-                        .stringResource(app.gyrolet.mpvrx.R.string.ui_open_file),
-                  )
-                },
-              )
-
-              FloatingActionButtonMenuItem(
-                onClick = {
-                  isFabExpanded.value = false
-                  coroutineScope.launch {
-                    val lastPlayed =
-                      app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
-                        .getLastPlayedEntity()
-                    if (lastPlayed != null) {
-                      MediaUtils.playFile(lastPlayed.filePath, context, "recently_played_button")
-                    }
-                  }
-                },
-                icon = { Icon(Icons.RoundedFilled.History, contentDescription = null) },
-                text = {
-                  Text(
-                    text =
-                      androidx.compose.ui.res.stringResource(
-                        app.gyrolet.mpvrx.R.string.pref_advanced_enable_recently_played_title,
-                      ),
-                  )
-                },
-              )
-
-              FloatingActionButtonMenuItem(
-                onClick = {
-                  isFabExpanded.value = false
-                  showLinkDialog.value = true
-                },
-                icon = { Icon(Icons.RoundedFilled.Link, contentDescription = null) },
-                text = {
-                  Text(
-                    text =
-                      androidx.compose.ui.res
-                        .stringResource(app.gyrolet.mpvrx.R.string.ui_open_link),
-                  )
-                },
-              )
-            }
-          }
-        }
-      },
     ) { padding ->
       Box(modifier = Modifier.padding(padding)) {
         if (isArchiveBrowser ||
@@ -862,6 +731,7 @@ fun FileSystemBrowserScreen(path: String? = null) {
               searchQuery = searchQuery,
               searchResults = searchResults,
               isLoading = isSearchLoading,
+              selectionManager = selectionManager,
               videoFilesWithPlayback = videoFilesWithPlayback,
               recentlyPlayedFilePath = recentlyPlayedFilePath,
               newVideoIds = newVideoIds,
@@ -870,13 +740,29 @@ fun FileSystemBrowserScreen(path: String? = null) {
               isAtRoot = isAppRoot,
               navigationBarHeight = navigationBarHeight,
               isFabVisible = isFabVisible, // Pass FAB visibility state
-              onVideoClick = { video ->
-                MediaUtils.playFile(video, context, "search")
+              onVideoClick = { videoFile ->
+                if (isInSelectionMode && !ZipArchiveMedia.isPlaybackUri(videoFile.video.uri.toString())) {
+                  selectionManager.toggleFromUser(videoFile)
+                } else if (!isInSelectionMode) {
+                  MediaUtils.playFile(videoFile.video, context, "search")
+                }
               },
               onFolderClick = { folder ->
-                backstack.navigateTo(FileSystemDirectoryScreen(folder.path))
-                isSearching = false
-                searchQuery = ""
+                if (isInSelectionMode && !ZipArchiveMedia.isBrowserPath(folder.path)) {
+                  selectionManager.toggleFromUser(folder)
+                } else if (!isInSelectionMode) {
+                  backstack.navigateTo(FileSystemDirectoryScreen(folder.path))
+                  isSearching = false
+                  searchQuery = ""
+                }
+              },
+              onFolderLongClick = { folder ->
+                if (!ZipArchiveMedia.isBrowserPath(folder.path)) selectionManager.handleLongClick(folder)
+              },
+              onVideoLongClick = { videoFile ->
+                if (!ZipArchiveMedia.isPlaybackUri(videoFile.video.uri.toString())) {
+                  selectionManager.handleLongClick(videoFile)
+                }
               },
               modifier = Modifier,
             )
@@ -942,10 +828,11 @@ fun FileSystemBrowserScreen(path: String? = null) {
               onBreadcrumbClick = { component ->
                 val target = FileSystemDirectoryScreen(component.fullPath)
                 when {
-                  !ZipArchiveMedia.isBrowserPath(component.fullPath) -> backstack.navigateTo(target)
                   component.fullPath == path -> Unit
-                  // Unwind to an ancestor already on the stack instead of stacking duplicates.
+                  // Unwind to an ancestor already on the stack instead of stacking duplicates,
+                  // so back keeps following the folder hierarchy rather than looping.
                   target in backstack -> backstack.popUpTo { it == target }
+                  !ZipArchiveMedia.isBrowserPath(component.fullPath) -> backstack.navigateTo(target)
                   // The archive root is hosted by its playlist page, not a directory screen.
                   ZipArchiveMedia.isArchiveRoot(component.fullPath) ->
                     backstack.popUpTo { !(it is FileSystemDirectoryScreen && ZipArchiveMedia.isBrowserPath(it.path)) }
@@ -972,11 +859,143 @@ fun FileSystemBrowserScreen(path: String? = null) {
             modifier = Modifier,
           )
         }
+      }
+    }
 
-        FabScrollHelper.FabScrim(
-          visible = isFabExpanded.value && !quickPlayFabDirect,
-          onDismiss = { isFabExpanded.value = false },
-        )
+    FabScrollHelper.FabScrim(
+      visible = isFabExpanded.value && !quickPlayFabDirect,
+      onDismiss = { isFabExpanded.value = false },
+    )
+
+    if (isAppRoot) {
+      val isFabShouldBeVisible =
+          showQuickPlayFab &&
+            !isInSelectionMode &&
+            isFabVisible.value &&
+            !app.gyrolet.mpvrx.ui.browser.MainScreen
+              .getPermissionDeniedState()
+        val menuVisible = isFabExpanded.value && !quickPlayFabDirect
+
+        FloatingActionButtonMenu(
+          modifier =
+            Modifier
+              .align(Alignment.BottomEnd)
+              .then(FabPlacement.overlayMenu()),
+          expanded = menuVisible,
+          button = {
+            TooltipBox(
+              positionProvider =
+                TooltipDefaults.rememberTooltipPositionProvider(
+                  if (menuVisible) TooltipAnchorPosition.Start else TooltipAnchorPosition.Above,
+                ),
+              tooltip = {
+                PlainTooltip {
+                  Text(
+                    androidx.compose.ui.res
+                      .stringResource(app.gyrolet.mpvrx.R.string.ui_toggle_menu),
+                  )
+                }
+              },
+              state = rememberTooltipState(),
+            ) {
+              AppToggleFab(
+                modifier =
+                  Modifier
+                    .animateFloatingActionButton(
+                      visible = isFabShouldBeVisible,
+                      alignment = Alignment.BottomEnd,
+                    ).focusableWhen(isFabShouldBeVisible),
+                checked = menuVisible,
+                onCheckedChange = {
+                  if (quickPlayFabDirect) {
+                    coroutineScope.launch {
+                      val lastPlayed =
+                        app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
+                          .getLastPlayedEntity(audio = false)
+                      if (lastPlayed != null) {
+                        MediaUtils.playFile(
+                          source = lastPlayed.filePath,
+                          context = context,
+                          launchSource = "quick_play_fab",
+                          title =
+                            lastPlayed.videoTitle?.takeIf { it.isNotBlank() }
+                              ?: lastPlayed.fileName.takeIf { it.isNotBlank() },
+                        )
+                      } else {
+                        RecentlyPlayedOps.showNothingToResume(audio = false)
+                      }
+                    }
+                  } else {
+                    isFabExpanded.value = !isFabExpanded.value
+                  }
+                },
+              ) { checkedProgress ->
+                val showClose = checkedProgress > 0.5f && !quickPlayFabDirect
+                AppToggleFabIcon(
+                  imageVector = if (showClose) Icons.RoundedFilled.Close else Icons.RoundedFilled.PlayArrow,
+                  checkedProgress = checkedProgress,
+                  enabled = !quickPlayFabDirect,
+                )
+              }
+            }
+          },
+        ) {
+          if (!quickPlayFabDirect) {
+            AppFabMenuItem(
+              onClick = {
+                isFabExpanded.value = false
+                filePicker.launch(FileTypeUtils.videoPickerMimeTypes())
+              },
+              icon = { Icon(Icons.RoundedFilled.FileOpen, contentDescription = null) },
+              text = {
+                Text(
+                  text =
+                    androidx.compose.ui.res
+                      .stringResource(app.gyrolet.mpvrx.R.string.ui_open_file),
+                )
+              },
+            )
+
+            AppFabMenuItem(
+              onClick = {
+                isFabExpanded.value = false
+                coroutineScope.launch {
+                  val lastPlayed =
+                    app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
+                      .getLastPlayedEntity(audio = false)
+                  if (lastPlayed != null) {
+                    MediaUtils.playFile(lastPlayed.filePath, context, "recently_played_button")
+                  } else {
+                    RecentlyPlayedOps.showNothingToResume(audio = false)
+                  }
+                }
+              },
+              icon = { Icon(Icons.RoundedFilled.History, contentDescription = null) },
+              text = {
+                Text(
+                  text =
+                    androidx.compose.ui.res.stringResource(
+                      app.gyrolet.mpvrx.R.string.pref_advanced_enable_recently_played_title,
+                    ),
+                )
+              },
+            )
+
+            AppFabMenuItem(
+              onClick = {
+                isFabExpanded.value = false
+                showLinkDialog.value = true
+              },
+              icon = { Icon(Icons.RoundedFilled.Link, contentDescription = null) },
+              text = {
+                Text(
+                  text =
+                    androidx.compose.ui.res
+                      .stringResource(app.gyrolet.mpvrx.R.string.ui_open_link),
+                )
+              },
+            )
+          }
       }
     }
 
@@ -1586,9 +1605,9 @@ private fun FileSystemBrowserContent(
   val thumbWidthPx = with(density) { thumbWidthDp.roundToPx() }
   val thumbHeightPx = ((thumbWidthPx.toFloat() / aspect).toInt())
 
-  val folders = items.filterIsInstance<FileSystemItem.Folder>()
-  val videoFiles = items.filterIsInstance<FileSystemItem.VideoFile>()
-  val videos = videoFiles.map { it.video }
+  val folders = remember(items) { items.filterIsInstance<FileSystemItem.Folder>() }
+  val videoFiles = remember(items) { items.filterIsInstance<FileSystemItem.VideoFile>() }
+  val videos = remember(videoFiles) { videoFiles.map { it.video } }
 
   // Create a unique folderId based on the current directories
   val folderId =
@@ -2018,6 +2037,7 @@ private fun FileSystemSearchContent(
   searchQuery: String,
   searchResults: List<FileSystemItem>,
   isLoading: Boolean,
+  selectionManager: SelectionManager<FileSystemItem, String>,
   videoFilesWithPlayback: Map<Long, Float>,
   recentlyPlayedFilePath: String?,
   newVideoIds: Set<Long>,
@@ -2025,8 +2045,10 @@ private fun FileSystemSearchContent(
   isAtRoot: Boolean,
   navigationBarHeight: Dp,
   isFabVisible: androidx.compose.runtime.MutableState<Boolean>, // Add FAB visibility state
-  onVideoClick: (app.gyrolet.mpvrx.domain.media.model.Video) -> Unit,
+  onVideoClick: (FileSystemItem.VideoFile) -> Unit,
   onFolderClick: (FileSystemItem.Folder) -> Unit,
+  onFolderLongClick: (FileSystemItem.Folder) -> Unit,
+  onVideoLongClick: (FileSystemItem.VideoFile) -> Unit,
   onChanged: () -> Unit,
   modifier: Modifier = Modifier,
   archiveMode: Boolean = false,
@@ -2255,11 +2277,16 @@ private fun FileSystemSearchContent(
 
                   FolderCard(
                     folder = folderModel,
-                    isSelected = false,
+                    isSelected = selectionManager.isSelected(folder),
                     isRecentlyPlayed = false,
                     onClick = { onFolderClick(folder) },
-                    onLongClick = null,
-                    onThumbClick = { onFolderClick(folder) },
+                    onLongClick = if (archiveFolder) null else ({ onFolderLongClick(folder) }),
+                    onThumbClick =
+                      if (tapThumbnailToSelect && !archiveFolder) {
+                        { selectionManager.toggleFromUser(folder) }
+                      } else {
+                        { onFolderClick(folder) }
+                      },
                     newVideoCount = folder.newCount,
                     isGridMode = true,
                     uiConfig = folderCardUiConfig,
@@ -2288,10 +2315,15 @@ private fun FileSystemSearchContent(
                       videoFilesWithPlayback[videoFile.video.id]
                         ?: swipePlaybackInfo[videoFile.video.path]?.progressPercentage,
                     isRecentlyPlayed = RecentlyPlayedOps.matchesVideoPath(recentlyPlayedFilePath, videoFile.video),
-                    isSelected = false,
-                    onClick = { onVideoClick(videoFile.video) },
-                    onLongClick = null,
-                    onThumbClick = { onVideoClick(videoFile.video) },
+                    isSelected = selectionManager.isSelected(videoFile),
+                    onClick = { onVideoClick(videoFile) },
+                    onLongClick = if (ZipArchiveMedia.isPlaybackUri(videoFile.video.uri.toString())) null else ({ onVideoLongClick(videoFile) }),
+                    onThumbClick =
+                      if (tapThumbnailToSelect && !ZipArchiveMedia.isPlaybackUri(videoFile.video.uri.toString())) {
+                        { selectionManager.toggleFromUser(videoFile) }
+                      } else {
+                        { onVideoClick(videoFile) }
+                      },
                     isOldAndUnplayed = swipePlaybackInfo[videoFile.video.path]?.isOldAndUnplayed == true,
                     isWatched = swipePlaybackInfo[videoFile.video.path]?.isWatched == true,
                     isGridMode = true,
@@ -2352,11 +2384,16 @@ private fun FileSystemSearchContent(
 
                 FolderCard(
                   folder = folderModel,
-                  isSelected = false,
+                  isSelected = selectionManager.isSelected(folder),
                   isRecentlyPlayed = false,
                   onClick = { onFolderClick(folder) },
-                  onLongClick = null,
-                  onThumbClick = { onFolderClick(folder) },
+                  onLongClick = if (archiveFolder) null else ({ onFolderLongClick(folder) }),
+                  onThumbClick =
+                    if (tapThumbnailToSelect && !archiveFolder) {
+                      { selectionManager.toggleFromUser(folder) }
+                    } else {
+                      { onFolderClick(folder) }
+                    },
                   newVideoCount = folder.newCount,
                   isGridMode = false,
                   uiConfig = folderCardUiConfig,
@@ -2378,10 +2415,15 @@ private fun FileSystemSearchContent(
                     videoFilesWithPlayback[videoFile.video.id]
                       ?: swipePlaybackInfo[videoFile.video.path]?.progressPercentage,
                   isRecentlyPlayed = RecentlyPlayedOps.matchesVideoPath(recentlyPlayedFilePath, videoFile.video),
-                  isSelected = false,
-                  onClick = { onVideoClick(videoFile.video) },
-                  onLongClick = null,
-                  onThumbClick = { onVideoClick(videoFile.video) },
+                  isSelected = selectionManager.isSelected(videoFile),
+                  onClick = { onVideoClick(videoFile) },
+                  onLongClick = if (ZipArchiveMedia.isPlaybackUri(videoFile.video.uri.toString())) null else ({ onVideoLongClick(videoFile) }),
+                  onThumbClick =
+                    if (tapThumbnailToSelect && !ZipArchiveMedia.isPlaybackUri(videoFile.video.uri.toString())) {
+                      { selectionManager.toggleFromUser(videoFile) }
+                    } else {
+                      { onVideoClick(videoFile) }
+                    },
                   isOldAndUnplayed = swipePlaybackInfo[videoFile.video.path]?.isOldAndUnplayed == true,
                   isGridMode = false,
                   isWatched = swipePlaybackInfo[videoFile.video.path]?.isWatched == true,

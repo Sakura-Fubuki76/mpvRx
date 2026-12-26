@@ -70,13 +70,13 @@ class ForkDatabaseMigrationTest(unittest.TestCase):
         registration = self.source.split(".addMigrations(", 1)[1].split(").build()", 1)[0]
         registered = set(re.findall(r"MIGRATION_\d+_\d+", registration))
         self.assertTrue(registered <= set(names), registered - set(names))
-        for start, end in [(31, 32), (32, 33), (33, 34), (34, 35), (35, 36), (36, 37)]:
+        for start, end in [(31, 32), (32, 33), (33, 34), (34, 35), (35, 36), (36, 37), (37, 38)]:
             migration_body(self.source, start, end)
             self.assertEqual(registration.count(f"MIGRATION_{start}_{end},"), 1)
         self.assertNotIn("MIGRATION_31_34", registration)
         self.assertNotIn("MIGRATION_32_34", registration)
         version = int(re.search(r"\bversion\s*=\s*(\d+)", DATABASE.read_text(encoding="utf-8"))[1])
-        self.assertGreaterEqual(version, 37)
+        self.assertGreaterEqual(version, 38)
 
     def test_version_31_can_reach_new_audio_schema_without_skipping_fork_tables(self):
         db = self.new_version_31_database()
@@ -150,6 +150,48 @@ class ForkDatabaseMigrationTest(unittest.TestCase):
                 for db in databases.values()
             ]
             self.assertEqual(indices[0], indices[1], table)
+
+    def test_migrated_schema_matches_rooms_exported_version_38(self):
+        schema_root = ROOT / "app/schemas/app.gyrolet.mpvrx.database.MpvRxDatabase"
+        schemas = {
+            version: json.loads((schema_root / f"{version}.json").read_text(encoding="utf-8"))["database"]
+            for version in [37, 38]
+        }
+        databases = {}
+        for version, schema in schemas.items():
+            db = sqlite3.connect(":memory:")
+            self.addCleanup(db.close)
+            for entity in schema["entities"]:
+                db.execute(entity["createSql"].replace("${TABLE_NAME}", entity["tableName"]))
+                for index in entity.get("indices", []):
+                    db.execute(index["createSql"].replace("${TABLE_NAME}", entity["tableName"]))
+            databases[version] = db
+        databases[37].execute("""INSERT INTO PlaybackStateEntity (
+            mediaTitle, lastPosition, playbackSpeed, videoZoom, sid, secondarySid, subDelay,
+            subSpeed, aid, audioDelay, timeRemaining, externalSubtitles, hasBeenWatched,
+            newLabelOverride, hasManualAudioSelection, manualAudioId, externalAudio
+        ) VALUES ('ep01', 120, 1.0, 0.0, 2, -1, 0, 1.0, 1, 0, 1200, '', 0, NULL, 1, 1, '')""")
+        apply_static_sql(databases[37], self.source, 37, 38)
+        for table in sorted({entity["tableName"] for entity in schemas[38]["entities"]}):
+            # Room only validates SQLite default values when @ColumnInfo(defaultValue=...) is set.
+            columns = [
+                {row[1]: (row[2], row[3], row[5]) for row in db.execute(f"PRAGMA table_info(`{table}`)")}
+                for db in databases.values()
+            ]
+            self.assertEqual(columns[0], columns[1], table)
+            indices = [
+                sorted(
+                    (row[1], row[2], [col[2] for col in db.execute(f"PRAGMA index_info(`{row[1]}`)")])
+                    for row in db.execute(f"PRAGMA index_list(`{table}`)")
+                )
+                for db in databases.values()
+            ]
+            self.assertEqual(indices[0], indices[1], table)
+        self.assertEqual(
+            databases[37].execute("""SELECT sid, hasManualSubtitleSelection, manualSid, manualSecondarySid
+                FROM PlaybackStateEntity WHERE mediaTitle='ep01'""").fetchone(),
+            (2, 0, -1, -1),
+        )
 
     def test_existing_version_35_data_and_audio_pick_survive_upgrade(self):
         db = self.new_version_31_database()

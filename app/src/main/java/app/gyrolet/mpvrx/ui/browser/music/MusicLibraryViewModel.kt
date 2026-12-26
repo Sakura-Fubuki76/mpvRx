@@ -11,7 +11,6 @@ import androidx.lifecycle.viewModelScope
 import app.gyrolet.mpvrx.database.entities.PlaylistEntity
 import app.gyrolet.mpvrx.database.repository.PlaylistRepository
 import app.gyrolet.mpvrx.ui.player.PlaybackItem
-import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.PlayerActivity
 import app.gyrolet.mpvrx.ui.player.PreparedPlaybackLaunchStore
 import app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
@@ -28,7 +27,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -36,6 +34,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MusicLibraryViewModel :
@@ -122,14 +121,8 @@ class MusicLibraryViewModel :
 
   val recentlyPlayedFilePath: StateFlow<String?> =
     RecentlyPlayedOps
-      .observeLastPlayedPath()
+      .observeLastPlayedPath(_songs, MusicSong::path, MusicSong::uri)
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-
-  val isPlaybackActive: StateFlow<Boolean> =
-    PlaybackSession.state
-      .map { session -> session.currentItem != null }
-      .distinctUntilChanged()
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
   init {
     viewModelScope.launch {
@@ -139,8 +132,9 @@ class MusicLibraryViewModel :
       combine(
         browserPreferences.minimumAudioDurationSeconds.changes(),
         foldersPreferences.blacklistedAudioFolders.changes(),
-      ) { minimumSeconds, blacklist ->
-        Pair(minimumSeconds, blacklist)
+        foldersPreferences.audioWhitelistChanges(),
+      ) { minimumSeconds, blacklist, audioWhitelist ->
+        Triple(minimumSeconds, blacklist, audioWhitelist)
       }.distinctUntilChanged()
         .collect { applyFilters() }
     }
@@ -167,13 +161,8 @@ class MusicLibraryViewModel :
     ) { songList, query, field, order ->
       var result = songList
       if (query.isNotBlank()) {
-        val q = query.trim().lowercase()
-        result =
-          result.filter {
-            it.title.lowercase().contains(q) ||
-              it.artist.lowercase().contains(q) ||
-              it.album.lowercase().contains(q)
-          }
+        val tokens = searchTokens(query)
+        result = result.filter { matchesSearchTokens(tokens, it.title, it.artist, it.album) }
       }
       val sorted =
         when (field) {
@@ -198,11 +187,8 @@ class MusicLibraryViewModel :
     ) { albumList, query, field, order ->
       var result = albumList
       if (query.isNotBlank()) {
-        val q = query.trim().lowercase()
-        result =
-          result.filter {
-            it.title.lowercase().contains(q) || it.artist.lowercase().contains(q)
-          }
+        val tokens = searchTokens(query)
+        result = result.filter { matchesSearchTokens(tokens, it.title, it.artist) }
       }
       val sorted =
         when (field) {
@@ -225,8 +211,8 @@ class MusicLibraryViewModel :
     ) { artistList, query, field, order ->
       var result = artistList
       if (query.isNotBlank()) {
-        val q = query.trim().lowercase()
-        result = result.filter { it.name.lowercase().contains(q) }
+        val tokens = searchTokens(query)
+        result = result.filter { matchesSearchTokens(tokens, it.name) }
       }
       val sorted =
         when (field) {
@@ -237,12 +223,18 @@ class MusicLibraryViewModel :
     }.flowOn(Dispatchers.Default)
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-  suspend fun refreshLibrary(context: Context) {
+  suspend fun refreshLibrary(
+    context: Context,
+    forceRefresh: Boolean = false,
+  ) {
     libraryLoadRequested.set(true)
-    refreshMutex.withLock { refreshLibraryLocked(context) }
+    refreshMutex.withLock { refreshLibraryLocked(context, forceRefresh = forceRefresh) }
   }
 
-  private suspend fun refreshLibraryLocked(context: Context) {
+  private suspend fun refreshLibraryLocked(
+    context: Context,
+    forceRefresh: Boolean = false,
+  ) {
     _isLoading.value = true
     try {
       withContext(Dispatchers.IO) {
@@ -250,7 +242,7 @@ class MusicLibraryViewModel :
           .syncKnownAudiobooks(context, audiobookDao)
       }
       allSongsState.value =
-        MusicLibraryScanner.scanSongs(context) { indexedSongs ->
+        MusicLibraryScanner.scanSongs(context, forceRefresh = forceRefresh) { indexedSongs ->
           if (allSongsState.value.isEmpty()) {
             allSongsState.value = indexedSongs
             applyFilters()
@@ -279,24 +271,39 @@ class MusicLibraryViewModel :
       val allSongs = allSongsState.value
       val minimumSeconds = browserPreferences.minimumAudioDurationSeconds.get()
       val blacklist = foldersPreferences.blacklistedAudioFolders.get()
+      val audioWhitelistEnabled = foldersPreferences.audioWhitelistEnabled.get()
+      val audioWhitelist = foldersPreferences.whitelistedAudioFolders.get()
       val (visibleSongs, albums, artists) =
         withContext(Dispatchers.Default) {
           val minimumMs = minimumSeconds.coerceAtLeast(0).toLong() * 1000L
           val visible =
             allSongs.filter { song ->
               val meetsDuration = (song.durationMs <= 0L || minimumMs == 0L || song.durationMs >= minimumMs)
+              val hasAudioWhitelist = audioWhitelistEnabled && audioWhitelist.isNotEmpty()
+              val inAudioWhitelist =
+                !hasAudioWhitelist ||
+                  audioWhitelist.any { folderPath ->
+                    app.gyrolet.mpvrx.utils.storage
+                      .isMediaPathInFolder(song.path, folderPath)
+                  }
               val isNotBlacklisted =
-                blacklist.none { folderPath ->
-                  song.path.equals(folderPath, ignoreCase = true) ||
-                    song.path.startsWith(
-                      if (folderPath.endsWith("/")) folderPath else "$folderPath/",
-                      ignoreCase = true,
-                    )
+                if (hasAudioWhitelist) {
+                  // An explicitly whitelisted audio folder stays visible even if a parent folder is blacklisted.
+                  val songDir = song.path.substringBeforeLast('/', song.path)
+                  blacklist.none { folderPath ->
+                    folderPath.trimEnd('/').equals(songDir.trimEnd('/'), ignoreCase = true) ||
+                      folderPath.trimEnd('/').equals(song.path.trimEnd('/'), ignoreCase = true)
+                  }
+                } else {
+                  blacklist.none { folderPath ->
+                    app.gyrolet.mpvrx.utils.storage
+                      .isMediaPathInFolder(song.path, folderPath)
+                  }
                 }
               val isNotAudiobook =
                 !app.gyrolet.mpvrx.domain.audiobook.AudiobookMarkerUtils
                   .isAudiobookMediaFile(song.path)
-              meetsDuration && isNotBlacklisted && isNotAudiobook
+              meetsDuration && inAudioWhitelist && isNotBlacklisted && isNotAudiobook
             }
           Triple(visible, buildAlbums(visible), buildArtists(visible))
         }
@@ -343,6 +350,23 @@ class MusicLibraryViewModel :
   fun scanLibrary(context: Context? = null) {
     viewModelScope.launch {
       refreshLibrary(context ?: this@MusicLibraryViewModel.context)
+    }
+  }
+
+  internal suspend fun saveSongMetadata(
+    song: MusicSong,
+    match: SongMetadataMatch,
+  ) {
+    refreshMutex.withLock {
+      val songs = allSongsState.value
+      val current =
+        songs.firstOrNull { it.uri == song.uri && it.size == song.size && it.dateModified == song.dateModified }
+          ?: throw IOException("The selected song changed")
+      val filled = match.fillMissing(current)
+      if (filled == current) throw IOException("The selected song has no remaining fields to fill")
+      withContext(Dispatchers.IO) { SongMetadataAutofill.save(context, filled) }
+      allSongsState.value = songs.map { if (it.uri == current.uri) filled else it }
+      applyFilters()
     }
   }
 
@@ -531,3 +555,18 @@ class MusicLibraryViewModel :
  */
 private inline fun <T> List<T>.sortedByLowercase(crossinline key: (T) -> String): List<T> =
   map { it to key(it).lowercase() }.sortedBy { it.second }.map { it.first }
+
+/** Splits a search query into its whitespace-separated keywords, lowercased for matching. */
+private fun searchTokens(query: String): List<String> =
+  query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+
+/**
+ * Keyword search: every token must appear somewhere in [fields], in any order and with words
+ * skipped in between. A single token behaves exactly like the previous whole-phrase `contains`
+ * search. The fields are joined with a space first, so a token can match in any field but never
+ * accidentally span two fields.
+ */
+private fun matchesSearchTokens(tokens: List<String>, vararg fields: String): Boolean {
+  val haystack = fields.joinToString(" ").lowercase()
+  return tokens.all { haystack.contains(it) }
+}

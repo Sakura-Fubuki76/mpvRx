@@ -54,13 +54,14 @@ val activeAbis =
     listOf("arm64-v8a", "armeabi-v7a") + x86Abis
   }
 val universalOnlyDistributions = setOf("noVulkan", "fongmi", "playstore")
+val fongMiDistributions = setOf("fongmi", "playstore")
 // Distributions outside Google Play. Play forbids downloaded executable code (yt-dlp) and torrent
 // streaming, so only these flavors enable yt-dlp and ship yt-dlp and libtorrent native payloads.
 val sideloadDistributions = setOf("standard", "noVulkan", "fongmi")
 // AGP cannot build an app bundle while ABI splits produce multiple APKs (issuetracker 402800800).
 val isBundleBuild =
   gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
-val releaseVersionCode = 307
+val releaseVersionCode = 309
 val versionCodeBandSize = 10_000
 val stableVersionCode = releaseVersionCode * versionCodeBandSize + (versionCodeBandSize - 1)
 val ciUpdateBaseCode =
@@ -109,7 +110,7 @@ android {
     targetSdk = 36
     // Stable occupies the top of its version band.
     versionCode = stableVersionCode
-    versionName = "3.3.0"
+    versionName = "3.5.0"
 
     vectorDrawables {
       useSupportLibrary = true
@@ -143,16 +144,6 @@ android {
       buildConfigField("String", "UPDATE_APK_VARIANT", "\"standard\"")
       buildConfigField("boolean", "SCOPED_STORAGE_ONLY", "false")
       buildConfigField("boolean", "MPV_SUPPORTS_VULKAN", "true")
-      buildConfigField("boolean", "MPV_SUPPORTS_MEDIACODEC_VULKAN", "false")
-      // FongMi's mpv ships the GPU motion interpolation core.
-      buildConfigField("boolean", "MPV_SUPPORTS_MOTION_INTERPOLATION", "false")
-      // FongMi's mpv can send Dolby Vision straight to MediaCodec with a separate subtitle Surface.
-      buildConfigField("boolean", "MPV_SUPPORTS_DOLBY_VISION_DIRECT", "false")
-      // FongMi's mpv swaps the Android Surface inside the running video output.
-      buildConfigField("boolean", "MPV_SUPPORTS_IN_PLACE_SURFACE", "false")
-      // FongMi's mpv adds subtitle offset, image subtitle, live, passthrough, disc image,
-      // renderer switch and Android Surface layout options, properties and commands.
-      buildConfigField("boolean", "MPV_SUPPORTS_FONGMI_EXTENSIONS", "false")
     }
 
     create("playstore") {
@@ -164,16 +155,6 @@ android {
       buildConfigField("String", "UPDATE_APK_VARIANT", "\"standard\"")
       buildConfigField("boolean", "SCOPED_STORAGE_ONLY", "true")
       buildConfigField("boolean", "MPV_SUPPORTS_VULKAN", "true")
-      buildConfigField("boolean", "MPV_SUPPORTS_MEDIACODEC_VULKAN", "false")
-      // FongMi's mpv ships the GPU motion interpolation core.
-      buildConfigField("boolean", "MPV_SUPPORTS_MOTION_INTERPOLATION", "false")
-      // FongMi's mpv can send Dolby Vision straight to MediaCodec with a separate subtitle Surface.
-      buildConfigField("boolean", "MPV_SUPPORTS_DOLBY_VISION_DIRECT", "false")
-      // FongMi's mpv swaps the Android Surface inside the running video output.
-      buildConfigField("boolean", "MPV_SUPPORTS_IN_PLACE_SURFACE", "false")
-      // FongMi's mpv adds subtitle offset, image subtitle, live, passthrough, disc image,
-      // renderer switch and Android Surface layout options, properties and commands.
-      buildConfigField("boolean", "MPV_SUPPORTS_FONGMI_EXTENSIONS", "false")
     }
 
     create("noVulkan") {
@@ -183,16 +164,6 @@ android {
       buildConfigField("String", "UPDATE_APK_VARIANT", "\"no-vulkan\"")
       buildConfigField("boolean", "SCOPED_STORAGE_ONLY", "false")
       buildConfigField("boolean", "MPV_SUPPORTS_VULKAN", "false")
-      buildConfigField("boolean", "MPV_SUPPORTS_MEDIACODEC_VULKAN", "false")
-      // FongMi's mpv ships the GPU motion interpolation core.
-      buildConfigField("boolean", "MPV_SUPPORTS_MOTION_INTERPOLATION", "false")
-      // FongMi's mpv can send Dolby Vision straight to MediaCodec with a separate subtitle Surface.
-      buildConfigField("boolean", "MPV_SUPPORTS_DOLBY_VISION_DIRECT", "false")
-      // FongMi's mpv swaps the Android Surface inside the running video output.
-      buildConfigField("boolean", "MPV_SUPPORTS_IN_PLACE_SURFACE", "false")
-      // FongMi's mpv adds subtitle offset, image subtitle, live, passthrough, disc image,
-      // renderer switch and Android Surface layout options, properties and commands.
-      buildConfigField("boolean", "MPV_SUPPORTS_FONGMI_EXTENSIONS", "false")
     }
 
     create("fongmi") {
@@ -202,19 +173,25 @@ android {
       buildConfigField("String", "UPDATE_APK_VARIANT", "\"fongmi\"")
       buildConfigField("boolean", "SCOPED_STORAGE_ONLY", "false")
       buildConfigField("boolean", "MPV_SUPPORTS_VULKAN", "true")
-      buildConfigField("boolean", "MPV_SUPPORTS_MEDIACODEC_VULKAN", "true")
-      // FongMi's mpv ships the GPU motion interpolation core.
-      buildConfigField("boolean", "MPV_SUPPORTS_MOTION_INTERPOLATION", "true")
-      // FongMi's mpv can send Dolby Vision straight to MediaCodec with a separate subtitle Surface.
-      buildConfigField("boolean", "MPV_SUPPORTS_DOLBY_VISION_DIRECT", "true")
-      // FongMi's mpv swaps the Android Surface inside the running video output.
-      buildConfigField("boolean", "MPV_SUPPORTS_IN_PLACE_SURFACE", "true")
-      // FongMi's mpv adds subtitle offset, image subtitle, live, passthrough, disc image,
-      // renderer switch and Android Surface layout options, properties and commands.
-      buildConfigField("boolean", "MPV_SUPPORTS_FONGMI_EXTENSIONS", "true")
     }
 
     configureEach {
+      val usesFongMi = (name in fongMiDistributions).toString()
+      buildConfigField("boolean", "MPV_SUPPORTS_MEDIACODEC_VULKAN", usesFongMi)
+      // FongMi's mpv ships the GPU motion interpolation core.
+      buildConfigField("boolean", "MPV_SUPPORTS_MOTION_INTERPOLATION", usesFongMi)
+      // Every variant's mpv carries upstream libplacebo motion frame generation
+      // (--interpolation=motion, needs PL_API_VER >= 418); FongMi builds additionally
+      // ship FongMi's custom motion core above, selectable in motion settings.
+      buildConfigField("boolean", "MPV_SUPPORTS_UPSTREAM_MOTION_INTERPOLATION", "true")
+      // FongMi's mpv can send Dolby Vision straight to MediaCodec with a separate subtitle Surface.
+      buildConfigField("boolean", "MPV_SUPPORTS_DOLBY_VISION_DIRECT", usesFongMi)
+      // FongMi's mpv swaps the Android Surface inside the running video output.
+      buildConfigField("boolean", "MPV_SUPPORTS_IN_PLACE_SURFACE", usesFongMi)
+      // FongMi's mpv adds subtitle offset, image subtitle, live, passthrough, disc image,
+      // renderer switch and Android Surface layout options, properties and commands.
+      buildConfigField("boolean", "MPV_SUPPORTS_FONGMI_EXTENSIONS", usesFongMi)
+
       val enableYtdlp = name in sideloadDistributions
       buildConfigField("boolean", "ENABLE_YTDLP", enableYtdlp.toString())
       buildConfigField("boolean", "ENABLE_TORRENT", enableYtdlp.toString())
@@ -437,6 +414,7 @@ configurations.configureEach {
 }
 
 dependencies {
+  implementation("io.github.kyant0:taglib:1.0.6")
   implementation(libs.androidx.activity.compose)
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.ui)
@@ -496,9 +474,10 @@ dependencies {
   implementation(libs.google.cast.framework)
 
   "standardImplementation"(variantOf(libs.mpvlib.standard) { artifactType("aar") })
-  "playstoreImplementation"(variantOf(libs.mpvlib.standard) { artifactType("aar") })
   "noVulkanImplementation"(variantOf(libs.mpvlib.no.vulkan) { artifactType("aar") })
-  "fongmiImplementation"(variantOf(libs.mpvlib.fongmi) { artifactType("aar") })
+  fongMiDistributions.forEach { distribution ->
+    "${distribution}Implementation"(variantOf(libs.mpvlib.fongmi) { artifactType("aar") })
+  }
 
   // Network protocol libraries
   implementation(libs.smbj)
@@ -517,9 +496,12 @@ dependencies {
   implementation(libs.libarchive.android)
   implementation(libs.nanohttpd)
   implementation(libs.reorderable)
+  implementation(libs.lazycolumnscrollbar)
   implementation(libs.androidx.biometric)
   implementation(libs.telephoto.zoomable)
+  implementation(libs.haze.core)
   implementation(libs.haze.blur)
+  implementation(libs.haze.blur.material3)
   implementation(libs.kyant.backdrop)
   implementation(libs.kyant.shapes)
 

@@ -69,7 +69,7 @@ object NetworkConfigurationPreferencesScreen : ScrollableSettingsScreen {
             Modifier
               .fillMaxSize()
               .tvContentFocus()
-              .padding(padding)
+              .settingsScaffoldPadding(padding)
               .then(settingsHighlight),
         ) {
           item(key = "tmdb_header") {

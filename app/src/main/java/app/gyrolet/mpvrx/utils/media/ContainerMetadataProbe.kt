@@ -51,7 +51,6 @@ internal object ContainerMetadataProbe {
     val dataSource = DefaultDataSource.Factory(context).createDataSource()
     val extractors =
       DefaultExtractorsFactory()
-        .setTextTrackTranscodingEnabled(false)
         // Matroska otherwise holds every track format back until it has read the Cues index, which
         // usually sits behind all clusters and, in typical anime releases, behind megabytes of
         // attached fonts. The byte budget ran out first, so subtitle tracks had no format at all.
@@ -162,7 +161,12 @@ internal object ContainerMetadataProbe {
   }
 
   private fun subtitleLabel(format: Format?): String {
-    val mime = format?.sampleMimeType?.lowercase(Locale.ROOT).orEmpty()
+    var mime = format?.sampleMimeType?.lowercase(Locale.ROOT).orEmpty()
+    // Text transcoding (on by default) re-emits text tracks with the cues mime type and keeps
+    // the original mime type in the codecs field, so read the format from there.
+    if (mime == MimeTypes.APPLICATION_MEDIA3_CUES) {
+      mime = format?.codecs?.lowercase(Locale.ROOT).orEmpty()
+    }
     // Media3 reports ASS and SSA alike as text/x-ssa; the script header tells them apart.
     if (mime == MimeTypes.TEXT_SSA) return if (isPlainSsa(format)) "SSA" else "ASS"
     return MediaInfoOps.subtitleLabel(mime).ifBlank { MediaInfoOps.GENERIC_SUBTITLE_LABEL }

@@ -1139,6 +1139,18 @@ val MIGRATION_36_37 =
     }
   }
 
+/**
+ * Manual subtitle selection, schema side (upstream 34 -> 35 applied after the fork's 32-37 schemas).
+ */
+val MIGRATION_37_38 =
+  object : Migration(37, 38) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+      db.execSQL("ALTER TABLE `PlaybackStateEntity` ADD COLUMN `hasManualSubtitleSelection` INTEGER NOT NULL DEFAULT 0")
+      db.execSQL("ALTER TABLE `PlaybackStateEntity` ADD COLUMN `manualSid` INTEGER NOT NULL DEFAULT -1")
+      db.execSQL("ALTER TABLE `PlaybackStateEntity` ADD COLUMN `manualSecondarySid` INTEGER NOT NULL DEFAULT -1")
+    }
+  }
+
 val DatabaseModule =
   module {
     single<Json> {
@@ -1191,6 +1203,7 @@ val DatabaseModule =
           MIGRATION_34_35,
           MIGRATION_35_36,
           MIGRATION_36_37,
+          MIGRATION_37_38,
         ).build()
     }
 

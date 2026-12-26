@@ -51,9 +51,9 @@ import app.gyrolet.mpvrx.ui.player.SubtitleGestureRegion
 import app.gyrolet.mpvrx.ui.player.SubtitleGestureTarget
 import app.gyrolet.mpvrx.ui.player.draggedSubtitlePosition
 import app.gyrolet.mpvrx.ui.player.findSubtitleGestureTarget
+import app.gyrolet.mpvrx.ui.player.getCachedTrackSelectionId
 import app.gyrolet.mpvrx.ui.player.getSubtitleGestureRegion
-import app.gyrolet.mpvrx.ui.player.getTrackSelectionId
-import app.gyrolet.mpvrx.ui.player.isSecondarySubtitleActive
+import app.gyrolet.mpvrx.ui.player.isSecondarySubtitleActiveCached
 import app.gyrolet.mpvrx.ui.player.nearestVideoZoomStop
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -123,33 +123,59 @@ fun GestureHandler(
   val currentOnLockedTouchSideChanged by rememberUpdatedState(onLockedTouchSideChanged)
   val currentOnSeekRipple by rememberUpdatedState(onSeekRipple)
   val subtitleTracks by viewModel.subtitleTracks.collectAsState(emptyList())
+  // Register every property the touch handlers read, once, so their observer-fed caches stay
+  // populated. Pointer handlers below must only read those caches: a synchronous native read on
+  // a touch can fault inside libmpv while the video output is being reconfigured (HDR toggle on
+  // some Samsung devices, #1134).
+  remember {
+    PlaybackSession.propInt["sid"]
+    PlaybackSession.propInt["secondary-sid"]
+    PlaybackSession.propBoolean["sub-visibility"]
+    PlaybackSession.propBoolean["secondary-sub-visibility"]
+    PlaybackSession.propFloat["sub-pos"]
+    PlaybackSession.propFloat["secondary-sub-pos"]
+    PlaybackSession.propFloat["sub-scale"]
+    PlaybackSession.propFloat["secondary-sub-scale"]
+    PlaybackSession.propDouble["video-params/aspect"]
+    PlaybackSession.propString["sub-scale-by-window"]
+    PlaybackSession.propString["sub-scale-with-window"]
+    PlaybackSession.propString["sub-text"]
+    PlaybackSession.propString["secondary-sub-text"]
+    PlaybackSession.propInt["sub-font-size"]
+    PlaybackSession.propInt["sub-margin-x"]
+    PlaybackSession.propInt["sub-margin-y"]
+    PlaybackSession.propString["sub-ass-override"]
+    PlaybackSession.propString["secondary-sub-ass-override"]
+    PlaybackSession.propString["sub-use-margins"]
+    Unit
+  }
   // Pointer handlers outlive recomposition; always resolve against the current tracks.
   val subtitleRegions by rememberUpdatedState<(Float, Float) -> List<SubtitleGestureRegion>> { width, height ->
     SubtitleGestureTarget.entries.mapNotNull { target ->
-      val track = subtitleTracks.find { it.id == getTrackSelectionId(target.selectionProperty) }
+      val track = subtitleTracks.find { it.id == getCachedTrackSelectionId(target.selectionProperty) }
       val isAss = track?.codec?.let { it.contains("ass", true) || it.contains("ssa", true) } == true
       val preserveAssLayout =
         isAss &&
-          PlaybackSession.getPropertyString("${target.prefix}-ass-override") != "force"
+          PlaybackSession.getCachedPropertyString("${target.prefix}-ass-override") != "force"
       getSubtitleGestureRegion(
         target,
         width,
         height,
-        preserveAssLayout || PlaybackSession.getPropertyString("sub-use-margins") == "no",
+        preserveAssLayout || PlaybackSession.getCachedPropertyString("sub-use-margins") == "no",
       )
     }
   }
 
   val primarySubtitleDragRegion by rememberUpdatedState<(Float, Float) -> SubtitleGestureRegion?> { width, height ->
     val target = SubtitleGestureTarget.Primary
-    val track = subtitleTracks.find { it.id == getTrackSelectionId(target.selectionProperty) }
+    val track = subtitleTracks.find { it.id == getCachedTrackSelectionId(target.selectionProperty) }
     val isAss = track?.codec?.let { it.contains("ass", true) || it.contains("ssa", true) } == true
-    val preserveAssLayout = isAss && PlaybackSession.getPropertyString("sub-ass-override") != "force"
+    val preserveAssLayout = isAss && PlaybackSession.getCachedPropertyString("sub-ass-override") != "force"
     getSubtitleGestureRegion(
       target,
       width,
       height,
-      preserveAssLayout || PlaybackSession.getPropertyString("sub-use-margins") == "no",
+      preserveAssLayout || PlaybackSession.getCachedPropertyString("sub-use-margins") == "no",
       includeWhenTextEmpty = true,
     )?.takeUnless { MpvConfigOverridePolicy.isOwnedByMpvConf("sub-pos") }
   }
@@ -204,6 +230,8 @@ fun GestureHandler(
   val swapVolumeAndBrightness by playerPreferences.swapVolumeAndBrightness.collectAsState()
   val pinchToZoomGesture by playerPreferences.pinchToZoomGesture.collectAsState()
   val panAndZoomEnabled by playerPreferences.panAndZoomEnabled.collectAsState()
+  // Rex: pinch/pan zoom steps aside while advanced zoom owns the video scaling.
+  val advancedZoomEnabled by viewModel.advancedZoomEnabled.collectAsState()
   val horizontalSwipeToSeek by playerPreferences.horizontalSwipeToSeek.collectAsState()
   val horizontalSwipeSensitivity by playerPreferences.horizontalSwipeSensitivity.collectAsState()
   var isLongPressing by remember { mutableStateOf(false) }
@@ -213,6 +241,10 @@ fun GestureHandler(
   var lastAppliedSpeed by remember { mutableStateOf(2f) }
   var hasSwipedEnough by remember { mutableStateOf(false) }
   var isSpeedLocked by remember { mutableStateOf(false) }
+  // Speed to return to when a locked speed is unlocked, and the speed the lock currently holds.
+  // Both survive across gestures so a lock from an earlier hold can be released by a later one.
+  var speedBeforeLock by remember { mutableStateOf<Float?>(null) }
+  var lockedSpeedValue by remember { mutableStateOf<Float?>(null) }
   var longPressTriggeredDuringTouch by remember { mutableStateOf(false) }
   var isVerticalGestureActive by remember { mutableStateOf(false) }
   var gestureOwner by remember { mutableStateOf<GestureOwner?>(null) }
@@ -722,7 +754,9 @@ fun GestureHandler(
             multipleSpeedGesture > 0f &&
             selectedSubtitle == null
 
-          // Reset long press tracking at the start of each gesture
+          // Reset long press tracking at the start of each gesture. The speed lock is NOT
+          // reset here: it persists after finger-up and is released by swiping down during a
+          // later hold (or cleared at hold start if the speed was changed outside the lock).
           longPressTriggeredDuringTouch = false
 
           // State for vertical gestures (volume/brightness)
@@ -748,13 +782,13 @@ fun GestureHandler(
           var heldScaleChanged = false
           val secondaryTrackId =
             if (selectedSubtitle?.target == SubtitleGestureTarget.Primary && secondarySubPinchZoomEnabled) {
-              getTrackSelectionId("secondary-sid")
+              getCachedTrackSelectionId("secondary-sid")
             } else {
               0
             }
           var heldSecondaryScale =
             if (secondaryTrackId > 0) {
-              PlaybackSession.getPropertyFloat("secondary-sub-scale") ?: subtitlesPreferences.secondarySubScale.get()
+              PlaybackSession.getCachedPropertyFloat("secondary-sub-scale") ?: subtitlesPreferences.secondarySubScale.get()
             } else {
               1f
             }
@@ -776,6 +810,9 @@ fun GestureHandler(
 
           // Track long press separately
           var longPressTriggered = false
+          // A lock must be re-armed by swiping up in this hold; an earlier lock still restores
+          // the locked speed on release instead of keeping temporary speed changes.
+          var speedLockTriggeredThisGesture = false
           var isSubtitleHoldActive = false
           val longPressDelay = viewConfiguration.longPressTimeoutMillis
           var longPressJob =
@@ -818,6 +855,17 @@ fun GestureHandler(
                     isLongPressing = true
                     longPressTriggeredDuringTouch = true
                     actionHaptics.pickup()
+                    // A lock left over from an earlier hold only counts while the speed still
+                    // equals the locked value; an outside change (e.g. the speed sheet) clears it.
+                    val lockedValue = lockedSpeedValue
+                    if (isSpeedLocked &&
+                      lockedValue != null &&
+                      abs((playbackSpeed ?: 1f) - lockedValue) > 0.01f
+                    ) {
+                      isSpeedLocked = false
+                      speedBeforeLock = null
+                      lockedSpeedValue = null
+                    }
                     originalSpeed = playbackSpeed ?: 1f
                     val targetSpeed = nearestHoldSpeedPreset(multipleSpeedGesture)
                     viewModel.setGesturePlaybackSpeed(targetSpeed, subtitleGestureGeneration, ramp = true)
@@ -857,7 +905,7 @@ fun GestureHandler(
                   pinchToZoomSubtitles &&
                   selected != null &&
                   PlaybackSession.state.value.generation == subtitleGestureGeneration &&
-                  getTrackSelectionId(selected.target.selectionProperty) == selected.trackId &&
+                  getCachedTrackSelectionId(selected.target.selectionProperty) == selected.trackId &&
                   !MpvConfigOverridePolicy.isOwnedByMpvConf("${selected.target.prefix}-scale")
                 ) {
                   val firstPointerId = pressed[0].id.value
@@ -885,7 +933,7 @@ fun GestureHandler(
                           selected.target == SubtitleGestureTarget.Primary &&
                             secondarySubPinchZoomEnabled &&
                             secondaryTrackId > 0 &&
-                            getTrackSelectionId("secondary-sid") == secondaryTrackId &&
+                            getCachedTrackSelectionId("secondary-sid") == secondaryTrackId &&
                             !MpvConfigOverridePolicy.isOwnedByMpvConf("secondary-sub-scale")
                         if (linkSecondary) {
                           if (!linkedHighlightShown) {
@@ -1021,7 +1069,7 @@ fun GestureHandler(
                         }
                         "speed_control" -> {
                           dynamicSpeedStartX = currentPosition.x
-                          dynamicSpeedStartValue = PlaybackSession.getPropertyFloat("speed") ?: multipleSpeedGesture
+                          dynamicSpeedStartValue = PlaybackSession.getCachedPropertyFloat("speed") ?: multipleSpeedGesture
                         }
                         "vertical" -> {
                           if ((brightnessGesture || volumeGesture) && !isLongPressing) {
@@ -1073,16 +1121,24 @@ fun GestureHandler(
                           val swipeDetectionThreshold = 10.dp.toPx()
                           val speedLockThreshold = 60.dp.toPx()
 
-                          if (deltaY < -speedLockThreshold && !isSpeedLocked) {
+                          if (deltaY < -speedLockThreshold && !speedLockTriggeredThisGesture) {
+                            if (!isSpeedLocked) speedBeforeLock = originalSpeed
                             isSpeedLocked = true
+                            speedLockTriggeredThisGesture = true
+                            lockedSpeedValue = lastAppliedSpeed
                             actionHaptics.pickup()
                             viewModel.playerUpdate.update {
                               PlayerUpdates.ShowText(context.getString(R.string.player_speed_gesture_locked))
                             }
                           } else if (deltaY > speedLockThreshold && isSpeedLocked) {
                             isSpeedLocked = false
+                            speedLockTriggeredThisGesture = false
                             isDynamicSpeedControlActive = false
-                            originalSpeed = playerPreferences.defaultSpeed.get()
+                            // Restore the speed from before the lock (falling back to the
+                            // default speed for locks recorded before this was tracked).
+                            originalSpeed = speedBeforeLock ?: playerPreferences.defaultSpeed.get()
+                            speedBeforeLock = null
+                            lockedSpeedValue = null
                             viewModel.setGesturePlaybackSpeed(originalSpeed, subtitleGestureGeneration)
                             actionHaptics.pickup()
                             viewModel.playerUpdate.update {
@@ -1115,6 +1171,9 @@ fun GestureHandler(
                             if (abs(lastAppliedSpeed - newSpeed) > 0.01f) {
                               actionHaptics.tick()
                               lastAppliedSpeed = newSpeed
+                              // While a lock is only carried over from an earlier hold, changing the
+                              // temporary speed must not move the saved locked speed.
+                              if (speedLockTriggeredThisGesture) lockedSpeedValue = newSpeed
                               viewModel.setGesturePlaybackSpeed(newSpeed, subtitleGestureGeneration)
                               viewModel.playerUpdate.update { PlayerUpdates.DynamicSpeedControl(newSpeed) }
                             }
@@ -1126,7 +1185,7 @@ fun GestureHandler(
                           val selected = selectedSubtitle
                           if (selected != null &&
                             PlaybackSession.state.value.generation == subtitleGestureGeneration &&
-                            getTrackSelectionId(selected.target.selectionProperty) == selected.trackId
+                            getCachedTrackSelectionId(selected.target.selectionProperty) == selected.trackId
                           ) {
                             // Lock the target for this entire touch, even if the tracks cross.
                             val newPosition =
@@ -1281,7 +1340,7 @@ fun GestureHandler(
               isLongPressing = false
               isDynamicSpeedControlActive = false
               hasSwipedEnough = false
-              if (!isSpeedLocked) {
+              if (!speedLockTriggeredThisGesture) {
                 viewModel.setGesturePlaybackSpeed(originalSpeed, subtitleGestureGeneration, ramp = true)
               }
               viewModel.playerUpdate.update { PlayerUpdates.None }
@@ -1320,11 +1379,11 @@ fun GestureHandler(
             if (PlaybackSession.state.value.generation == subtitleGestureGeneration) {
               val selected = selectedSubtitle
               lastDraggedPosition?.let { position ->
-                if (selected != null && getTrackSelectionId(selected.target.selectionProperty) == selected.trackId) {
+                if (selected != null && getCachedTrackSelectionId(selected.target.selectionProperty) == selected.trackId) {
                   viewModel.persistSubtitleGesturePosition(selected.target, position)
                 }
               }
-              if (selected != null && getTrackSelectionId(selected.target.selectionProperty) == selected.trackId) {
+              if (selected != null && getCachedTrackSelectionId(selected.target.selectionProperty) == selected.trackId) {
                 if (heldScaleChanged &&
                   !MpvConfigOverridePolicy.isOwnedByMpvConf("${selected.target.prefix}-scale")
                 ) {
@@ -1335,7 +1394,7 @@ fun GestureHandler(
                   }
                 }
                 if (heldSecondaryScaleChanged &&
-                  getTrackSelectionId("secondary-sid") == secondaryTrackId &&
+                  getCachedTrackSelectionId("secondary-sid") == secondaryTrackId &&
                   !MpvConfigOverridePolicy.isOwnedByMpvConf("secondary-sub-scale")
                 ) {
                   subtitlesPreferences.secondarySubScale.set(heldSecondaryScale)
@@ -1349,7 +1408,9 @@ fun GestureHandler(
               viewModel.playerUpdate.update { PlayerUpdates.None }
             }
             if (isLongPressing) {
-              if (!isSpeedLocked) viewModel.setGesturePlaybackSpeed(originalSpeed, subtitleGestureGeneration)
+              if (!speedLockTriggeredThisGesture) {
+                viewModel.setGesturePlaybackSpeed(originalSpeed, subtitleGestureGeneration)
+              }
               isLongPressing = false
               isDynamicSpeedControlActive = false
               viewModel.playerUpdate.update { PlayerUpdates.None }
@@ -1463,18 +1524,18 @@ fun GestureHandler(
                     initialDist = dist.coerceAtLeast(1f)
                     lastCalculatedSubScale = initialSubScale
                     initialSecondarySubScale =
-                      PlaybackSession.getPropertyFloat("secondary-sub-scale")
+                      PlaybackSession.getCachedPropertyFloat("secondary-sub-scale")
                         ?: subtitlesPreferences.secondarySubScale.get()
                     lastCalculatedSecondarySubScale = initialSecondarySubScale
                     linkSecondaryScale =
                       selected.target == SubtitleGestureTarget.Primary &&
                       secondarySubPinchZoomEnabled &&
-                      isSecondarySubtitleActive() &&
+                      isSecondarySubtitleActiveCached() &&
                       !MpvConfigOverridePolicy.isOwnedByMpvConf("secondary-sub-scale")
                     // A linked pinch resizes both tracks, so keep both visible.
                     viewModel.setSubtitleGestureHighlight(true, selected.target.takeUnless { linkSecondaryScale })
                     pinchHighlightShown = true
-                  } else if (pinchToZoomGesture || panAndZoomEnabled) {
+                  } else if ((pinchToZoomGesture || panAndZoomEnabled) && !advancedZoomEnabled) {
                     isSubZoomMode = false
                     zoom = viewModel.videoZoom.value
                   } else {
@@ -1517,7 +1578,7 @@ fun GestureHandler(
                         }
                       }
                     }
-                  } else if (pinchToZoomGesture || panAndZoomEnabled) {
+                  } else if ((pinchToZoomGesture || panAndZoomEnabled) && !advancedZoomEnabled) {
                     // Activate on significant pinch movement OR mid movement (pan)
                     val distDelta = abs(dist - prevDist)
                     val midDeltaX = abs(midX - prevMidX)
@@ -1593,7 +1654,7 @@ fun GestureHandler(
             val stillSameTrack =
               selected != null &&
                 PlaybackSession.state.value.generation == subtitleGestureGeneration &&
-                getTrackSelectionId(selected.target.selectionProperty) == selected.trackId
+                getCachedTrackSelectionId(selected.target.selectionProperty) == selected.trackId
             if (scaleChanged && stillSameTrack) {
               if (selectedSubtitle.target == SubtitleGestureTarget.Secondary) {
                 subtitlesPreferences.secondarySubScale.set(lastCalculatedSubScale)

@@ -150,10 +150,11 @@ internal fun hdrScreenOutputSettings(
   mode: HdrScreenMode,
   displayPeakNits: Int = HDR_TOYS_MAX_REFERENCE_WHITE_NITS,
   boostSdrToHdr: Boolean = false,
+  nativePq: Boolean = false,
 ): List<Pair<String, String>> {
   val settings =
     when (mode) {
-      HdrScreenMode.OFF -> offSettings()
+      HdrScreenMode.OFF -> offSettings(nativePq)
       HdrScreenMode.LINEAR -> linearHdrSettings()
       else -> hdrToysSettings(checkNotNull(mode.hdrToysProfile), displayPeakNits)
     }
@@ -190,13 +191,16 @@ private fun commonSettings(
     "glsl-shader-opts" to shaderOptions,
   )
 
-private fun offSettings(): List<Pair<String, String>> =
+private fun offSettings(nativePq: Boolean): List<Pair<String, String>> =
   commonSettings(
-    targetColorspaceHint = "auto",
-    targetColorspaceHintMode = "target",
-    targetPrim = "auto",
-    targetTrc = "auto",
-    targetPeak = "auto",
+    // Negotiate a PQ swapchain but keep modest highlight headroom over 203-nit white.
+    // Source passthrough alone leaves all highlight mapping to the compositor.
+    targetColorspaceHint = if (nativePq) "yes" else "auto",
+    targetColorspaceHintMode = if (!nativePq && FongMiMpv.isBuildSupported) "source" else "target",
+    targetPrim = if (nativePq) "bt.2020" else "auto",
+    targetTrc = if (nativePq) "pq" else "auto",
+    targetPeak = if (nativePq) "250" else "auto",
+    toneMapping = if (nativePq) "spline" else "auto",
     inverseToneMapping = "no",
     hdrComputePeak = "auto",
     shaderOptions = "",
@@ -236,6 +240,24 @@ private fun linearHdrSettings(): List<Pair<String, String>> =
     toneMapping = "clip",
   )
 
+internal enum class LinearToneMap(val option: String) {
+  Clip("clip"),
+  Auto("auto"),
+  Spline("spline"),
+  Bt2390("bt.2390"),
+  Bt2446a("bt.2446a"),
+  Reinhard("reinhard"),
+  Mobius("mobius"),
+  Hable("hable"),
+  Gamma("gamma"),
+  Linear("linear"),
+}
+
+internal data class HdrPreview(
+  val peakNits: Int? = null,
+  val algorithm: LinearToneMap = LinearToneMap.Clip,
+)
+
 /** Apply HDR settings as mpv init-time options (before playback starts). */
 fun applyHdrScreenOutputOptions(
   mode: HdrScreenMode,
@@ -254,13 +276,27 @@ fun applyHdrScreenOutputOptions(
  * idempotent and independent of their previous state. gpu-next marks these options UPDATE_VIDEO,
  * therefore property writes trigger the renderer to rebuild its video output state.
  */
-fun applyHdrScreenOutputProperties(
+internal fun applyHdrScreenOutputProperties(
   mode: HdrScreenMode,
   displayPeakNits: Int,
   boostSdrToHdr: Boolean = false,
+  preview: HdrPreview = HdrPreview(),
 ) {
+  val nativePq =
+    mode == HdrScreenMode.OFF && FongMiMpv.isBuildSupported &&
+      PlaybackSession.videoOutput == "gpu-next" &&
+      PlaybackSession.getPropertyString("video-params/gamma") == "pq"
   val changedOptions =
-    hdrScreenOutputSettings(mode, displayPeakNits, boostSdrToHdr)
+    hdrScreenOutputSettings(mode, displayPeakNits, boostSdrToHdr, nativePq)
+      .map { (property, value) ->
+        property to when {
+          property == "target-peak" && preview.peakNits != null && (nativePq || mode != HdrScreenMode.OFF) ->
+            preview.peakNits.coerceIn(100, 1000).toString()
+          mode != HdrScreenMode.LINEAR -> value
+          property == "tone-mapping" -> preview.algorithm.option
+          else -> value
+        }
+      }
       .filter { (property, value) ->
         !MpvConfigOverridePolicy.isOwnedByMpvConf(property) &&
           PlaybackSession.getPropertyString(property) != value

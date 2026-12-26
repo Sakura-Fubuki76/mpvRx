@@ -43,6 +43,7 @@ import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.presentation.Screen
+import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.ui.editor.MpvHelpScreen
 import app.gyrolet.mpvrx.ui.editor.MpvScriptEditor
 import app.gyrolet.mpvrx.ui.icons.Icon
@@ -120,8 +121,7 @@ data class ConfigEditorScreen(
       }
     }
 
-    // Without unsaved changes, leaving is the navigation host's Back, which the gesture previews.
-    BackHandler(enabled = hasUnsavedChanges) { requestClose() }
+    BackHandler { requestClose() }
 
     LaunchedEffect(configText, hasUnsavedChanges) {
       if (hasUnsavedChanges) {
@@ -171,11 +171,13 @@ data class ConfigEditorScreen(
               else -> initialValue
             }
           }
+        // Never let a slow SAF read overwrite edits made while it was loading.
         if (!hasUnsavedChanges) configText = content
         configLoaded = true
       } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
       } catch (error: Exception) {
+        Log.w("ConfigEditorScreen", "Failed to load config file", error)
         Toast.makeText(context, "Unable to read $fileName", Toast.LENGTH_LONG).show()
       }
     }

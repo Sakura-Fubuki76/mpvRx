@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,8 +62,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
@@ -74,6 +72,7 @@ import app.gyrolet.mpvrx.presentation.components.ResponsiveBottomSheet
 import app.gyrolet.mpvrx.ui.components.themedSegmentedButtonColors
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
+import app.gyrolet.mpvrx.presentation.components.AppSecureTextField
 import app.gyrolet.mpvrx.presentation.components.AppTextField as OutlinedTextField
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -130,8 +129,7 @@ fun SharedAddServerDialog(
         Modifier
           .fillMaxWidth()
           .verticalScroll(rememberScrollState())
-          .padding(horizontal = 16.dp, vertical = 12.dp)
-          .navigationBarsPadding(),
+          .padding(horizontal = 16.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       // Server URL Input
@@ -258,7 +256,7 @@ fun SharedAddServerDialog(
             ),
         )
 
-        OutlinedTextField(
+        AppSecureTextField(
           value = password,
           onValueChange = onPasswordChange,
           label = { Text(androidx.compose.ui.res.stringResource(app.gyrolet.mpvrx.R.string.navidrome_password)) },
@@ -269,9 +267,9 @@ fun SharedAddServerDialog(
               tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           },
-          singleLine = true,
           shape = RoundedCornerShape(16.dp),
-          visualTransformation = if (isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+          textObfuscationMode =
+            if (isPasswordVisible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
           keyboardOptions =
             KeyboardOptions(
               keyboardType = if (isPasswordVisible) KeyboardType.Text else KeyboardType.Password,
@@ -456,8 +454,7 @@ fun <T> SharedManageServersDialog(
         Modifier
           .fillMaxWidth()
           .verticalScroll(rememberScrollState())
-          .padding(horizontal = 16.dp, vertical = 12.dp)
-          .navigationBarsPadding(),
+          .padding(horizontal = 16.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       if (servers.isEmpty()) {

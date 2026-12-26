@@ -43,6 +43,7 @@ internal object AudiobookPlayback {
   const val EXTRA_BOOK_ID = "app.gyrolet.mpvrx.AUDIOBOOK_ID"
   const val EXTRA_TRACK_ID = "app.gyrolet.mpvrx.AUDIOBOOK_TRACK_ID"
   const val EXTRA_POSITION_MS = "app.gyrolet.mpvrx.AUDIOBOOK_POSITION_MS"
+  private const val CHAPTER_RESTART_THRESHOLD_MS = 3_000L
 
   private val dao by lazy { GlobalContext.get().get<AudiobookDao>() }
   private val json by lazy { GlobalContext.get().get<Json>() }
@@ -53,7 +54,6 @@ internal object AudiobookPlayback {
   private val handler =
     CoroutineExceptionHandler { _, error ->
       Log.e("AudiobookPlayback", "Audiobook operation failed", error)
-      _saveFailed.value = true
     }
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + handler)
 
@@ -78,8 +78,6 @@ internal object AudiobookPlayback {
   val book = _book.asStateFlow()
   private val _chapters = MutableStateFlow<List<AudiobookChapter>>(emptyList())
   val chapters = _chapters.asStateFlow()
-  private val _saveFailed = MutableStateFlow(false)
-  val saveFailed = _saveFailed.asStateFlow()
   private val _timer = MutableStateFlow<SleepTimer?>(null)
   val timer = _timer.asStateFlow()
 
@@ -152,7 +150,6 @@ internal object AudiobookPlayback {
                 progress.reachedEnd,
               )
               savedAt[progress.item.bookId] = progress.capturedAtNanos
-              _saveFailed.value = false
 
               val currentBook = dao.getBook(progress.item.bookId)
               val sourceKey = currentBook?.book?.sourceKey
@@ -180,7 +177,6 @@ internal object AudiobookPlayback {
           throw cancelled
         } catch (error: Exception) {
           Log.e("AudiobookPlayback", "Could not save progress", error)
-          _saveFailed.value = true
         } finally {
           work.completion?.complete(Unit)
         }
@@ -329,6 +325,23 @@ internal object AudiobookPlayback {
   fun currentChapter(): AudiobookChapter? {
     val progress = PlaybackSession.audiobookProgress() ?: return null
     return chapters.value.lastOrNull { it.trackId == progress.item.trackId && it.startMs <= progress.positionMs }
+  }
+
+  /** Moves a chapter along the book. Going back first returns to the start of a chapter well under way. */
+  fun stepChapter(direction: Int) {
+    val progress = PlaybackSession.audiobookProgress() ?: return
+    val book = _book.value?.takeIf { it.book.id == progress.item.bookId } ?: return
+    val position = book.positionInBook(progress.item.trackId, progress.positionMs)
+    val timeline = _chapters.value
+    val index = timeline.indexOfLast { it.bookStartMs <= position }
+    val current = timeline.getOrNull(index)
+    val target =
+      if (direction < 0 && current != null && position - current.bookStartMs > CHAPTER_RESTART_THRESHOLD_MS) {
+        current
+      } else {
+        timeline.getOrNull(index + direction)
+      }
+    target?.let { seekInBook(it.bookStartMs) }
   }
 
   fun resumeAtEnd() {
@@ -578,7 +591,14 @@ internal object AudiobookPlayback {
           intent.getLongExtra(EXTRA_BOOK_ID, -1L) == info.bookId &&
           intent.getLongExtra(EXTRA_TRACK_ID, -1L) == info.trackId
       }
-    val saved = if (book.currentTrackId == info.trackId && !book.finished) book.positionMs else 0L
+    // An explicit position is the user's own pick and always wins; the stored progress is
+    // restored only when the audio resume setting still covers audiobooks.
+    val saved =
+      if (AudioResumePolicy.resumes(item) && book.currentTrackId == info.trackId && !book.finished) {
+        book.positionMs
+      } else {
+        0L
+      }
     val rewind =
       if (explicit == null &&
         System.currentTimeMillis() - book.lastPlayedAt >= 5000

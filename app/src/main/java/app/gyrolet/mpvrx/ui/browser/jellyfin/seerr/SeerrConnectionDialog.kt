@@ -58,8 +58,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
@@ -69,6 +68,7 @@ import app.gyrolet.mpvrx.domain.seerr.JellyseerrUser
 import app.gyrolet.mpvrx.presentation.components.RemoteImage
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
+import app.gyrolet.mpvrx.presentation.components.AppSecureTextField
 
 enum class SeerrAuthType {
   JELLYFIN,
@@ -420,7 +420,7 @@ fun SeerrConnectionDialog(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        OutlinedTextField(
+        AppSecureTextField(
           value = password,
           onValueChange = { password = it },
           label = { Text(stringResource(R.string.seerr_password)) },
@@ -435,8 +435,8 @@ fun SeerrConnectionDialog(
               )
             }
           },
-          visualTransformation = if (isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-          singleLine = true,
+          textObfuscationMode =
+            if (isPasswordVisible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
           shape = RoundedCornerShape(12.dp),
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
           keyboardActions = KeyboardActions(onDone = {

@@ -80,6 +80,8 @@ import com.composables.icons.materialsymbols.roundedfilled.Folder
 import com.composables.icons.materialsymbols.roundedfilled.Folder_off
 import com.composables.icons.materialsymbols.roundedfilled.Folder_open
 import com.composables.icons.materialsymbols.roundedfilled.Folder_zip
+import com.composables.icons.materialsymbols.roundedfilled.Fullscreen
+import com.composables.icons.materialsymbols.roundedfilled.Fullscreen_exit
 import com.composables.icons.materialsymbols.roundedfilled.Format_align_center
 import com.composables.icons.materialsymbols.roundedfilled.Format_align_justify
 import com.composables.icons.materialsymbols.roundedfilled.Format_align_left
@@ -290,6 +292,8 @@ object Icons {
     val FolderOff by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Folder_off) }
     val FolderOpen by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Folder_open) }
     val FolderZip by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Folder_zip) }
+    val Fullscreen by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Fullscreen) }
+    val FullscreenExit by lazy(LazyThreadSafetyMode.NONE) { AppIcon(MaterialSymbols.RoundedFilled.Fullscreen_exit) }
     val FormatAlignCenter by lazy(
       LazyThreadSafetyMode.NONE,
     ) { AppIcon(MaterialSymbols.RoundedFilled.Format_align_center) }
@@ -458,6 +462,41 @@ object Icons {
 
     @DrawableRes val Forward10 = MaterialSymbolsR.drawable.materialsymbols_ic_forward_10_rounded_filled
 
+    @DrawableRes val Replay5 = MaterialSymbolsR.drawable.materialsymbols_ic_replay_5_rounded_filled
+
+    @DrawableRes val Forward5 = MaterialSymbolsR.drawable.materialsymbols_ic_forward_5_rounded_filled
+
+    @DrawableRes val Replay15 = app.gyrolet.mpvrx.R.drawable.materialsymbols_ic_replay_15_rounded_filled
+
+    @DrawableRes val Forward15 = app.gyrolet.mpvrx.R.drawable.materialsymbols_ic_forward_15_rounded_filled
+
+    @DrawableRes val Replay30 = MaterialSymbolsR.drawable.materialsymbols_ic_replay_30_rounded_filled
+
+    @DrawableRes val Forward30 = MaterialSymbolsR.drawable.materialsymbols_ic_forward_30_rounded_filled
+
+    @DrawableRes val PreviousChapter = MaterialSymbolsR.drawable.materialsymbols_ic_first_page_rounded_filled
+
+    @DrawableRes val NextChapter = MaterialSymbolsR.drawable.materialsymbols_ic_last_page_rounded_filled
+
+    @DrawableRes val Speed = MaterialSymbolsR.drawable.materialsymbols_ic_speed_rounded_filled
+
+    @DrawableRes val Speed025 = MaterialSymbolsR.drawable.materialsymbols_ic_speed_0_25_rounded_filled
+
+    @DrawableRes val Speed05 = MaterialSymbolsR.drawable.materialsymbols_ic_speed_0_5_rounded_filled
+
+    @DrawableRes val Speed075 = MaterialSymbolsR.drawable.materialsymbols_ic_speed_0_75_rounded_filled
+
+    // Set in the same lettering as Speed2x.
+    @DrawableRes val Speed1x = MaterialSymbolsR.drawable.materialsymbols_ic_1x_mobiledata_rounded_filled
+
+    @DrawableRes val Speed125 = MaterialSymbolsR.drawable.materialsymbols_ic_speed_1_25_rounded_filled
+
+    @DrawableRes val Speed15 = MaterialSymbolsR.drawable.materialsymbols_ic_speed_1_5_rounded_filled
+
+    @DrawableRes val Speed175 = MaterialSymbolsR.drawable.materialsymbols_ic_speed_1_75_rounded_filled
+
+    @DrawableRes val Speed2x = MaterialSymbolsR.drawable.materialsymbols_ic_speed_2x_rounded_filled
+
     @DrawableRes val Previous = MaterialSymbolsR.drawable.materialsymbols_ic_skip_previous_rounded_filled
 
     @DrawableRes val Play = MaterialSymbolsR.drawable.materialsymbols_ic_play_arrow_rounded_filled
@@ -482,5 +521,7 @@ object Icons {
     @DrawableRes val Stop = MaterialSymbolsR.drawable.materialsymbols_ic_stop_rounded_filled
 
     @DrawableRes val Close = MaterialSymbolsR.drawable.materialsymbols_ic_close_rounded_filled
+
+    @DrawableRes val Fullscreen = MaterialSymbolsR.drawable.materialsymbols_ic_fullscreen_rounded_filled
   }
 }

@@ -54,8 +54,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
@@ -97,6 +96,7 @@ import org.koin.compose.koinInject
 import androidx.compose.runtime.collectAsState as collectFlowAsState
 import app.gyrolet.mpvrx.presentation.components.AppAlertDialog as AlertDialog
 import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton as TextButton
+import app.gyrolet.mpvrx.presentation.components.AppSecureTextField
 import app.gyrolet.mpvrx.presentation.components.AppTextField as TextField
 import app.gyrolet.mpvrx.ui.components.AppToast as Toast
 import app.gyrolet.mpvrx.ui.preferences.components.AppListPreference as ListPreference
@@ -316,7 +316,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
           modifier =
             Modifier
               .fillMaxSize()
-              .padding(padding)
+              .settingsScaffoldPadding(padding)
               .then(settingsHighlight),
         ) {
           // === GENERAL SECTION ===
@@ -349,12 +349,12 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                     if (preferredLanguages.isNotBlank()) {
                       Text(
                         preferredLanguages,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     } else {
                       Text(
                         stringResource(R.string.not_set_video_default),
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     }
                   },
@@ -385,7 +385,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                 summary = {
                   Text(
                     stringResource(R.string.pref_subtitles_autoload_summary),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
               )
@@ -404,10 +404,12 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                 summary = {
                   Text(
                     stringResource(R.string.player_sheets_sub_override_ass_subtitle),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
               )
+
+              PreferenceDivider()
 
               val secondaryPinchZoom by preferences.secondarySubPinchZoom.collectAsState()
               SwitchPreference(
@@ -419,7 +421,24 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                 summary = {
                   Text(
                     stringResource(R.string.pref_subtitles_secondary_pinch_zoom_summary),
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                },
+              )
+
+              PreferenceDivider()
+
+              val removeHI by preferences.removeHI.collectAsState()
+              SwitchPreference(
+                modifier = Modifier.settingsSearchTarget(R.string.pref_subtitles_remove_hi_title),
+                value = removeHI,
+                enabled = setOf("sub-filter-sdh", "sub-filter-sdh-harder").none(configOwnedOptions::contains),
+                onValueChange = { preferences.removeHI.set(it) },
+                title = { Text(stringResource(R.string.pref_subtitles_remove_hi_title)) },
+                summary = {
+                  Text(
+                    stringResource(R.string.pref_subtitles_remove_hi_summary),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
               )
@@ -454,16 +473,9 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                         }
                       Text(
                         text = folderSummary,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                      )
-                    },
-                    icon = {
-                      Icon(
-                        Icons.RoundedFilled.Folder,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
                       )
                     },
                     onClick = { fontFolderPicker.launch(null) },
@@ -514,7 +526,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                           stringResource(R.string.pref_subtitles_font_summary, fontLabel),
-                          color = MaterialTheme.colorScheme.outline,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
                           if (availableFonts.isEmpty()) {
@@ -522,8 +534,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                           } else {
                             stringResource(R.string.subtitle_font_inventory, fontFileCount, availableFonts.size)
                           },
-                          color = MaterialTheme.colorScheme.outline,
-                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                       }
                     },
@@ -539,14 +550,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                     summary = {
                       Text(
                         stringResource(R.string.reload_fonts_summary),
-                        color = MaterialTheme.colorScheme.outline,
-                      )
-                    },
-                    icon = {
-                      Icon(
-                        Icons.RoundedFilled.Refresh,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                     },
                     enabled = fontsFolder.isNotBlank(),
@@ -564,13 +568,6 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                         Text(
                           stringResource(R.string.clear_font_directory),
                           color = MaterialTheme.colorScheme.error,
-                        )
-                      },
-                      icon = {
-                        Icon(
-                          Icons.RoundedFilled.Clear,
-                          contentDescription = null,
-                          tint = MaterialTheme.colorScheme.error,
                         )
                       },
                       onClick = {
@@ -612,7 +609,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                   summary = {
                     Text(
                       onlineSubtitleSearchMode.displayName,
-                      color = MaterialTheme.colorScheme.outline,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   },
                 )
@@ -633,7 +630,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                     }
                   Text(
                     text = summaryText,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 },
                 values = subtitleHubSourceValues,
@@ -699,7 +696,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                             }
                           }.joinToString(", ")
                       }
-                    Text(summaryText, color = MaterialTheme.colorScheme.outline)
+                    Text(summaryText, color = MaterialTheme.colorScheme.onSurfaceVariant)
                   },
                   onClick = { showSourcesDialog = true },
                   action = PreferenceAction.Dialog,
@@ -1028,7 +1025,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                     } else {
                       subtitleSearchLanguages.mapNotNull { WyzieLanguages.ALL[it] }.joinToString(", ")
                     }
-                  Text(summaryText, color = MaterialTheme.colorScheme.outline)
+                  Text(summaryText, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 },
                 values = WyzieLanguages.SORTED,
                 selectedValues = subtitleSearchLanguages,
@@ -1059,15 +1056,17 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                     Modifier
                       .fillMaxWidth()
                       .clickable { showAdvanced = !showAdvanced }
-                      .padding(16.dp),
+                      .padding(
+                        horizontal = SettingsLayout.rowHorizontalPadding,
+                        vertical = SettingsLayout.rowVerticalPadding,
+                      ),
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                   Text(
                     text = stringResource(R.string.pref_section_advanced_search_filters),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.bodyLargeEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
                   )
                   Icon(
                     imageVector =
@@ -1077,12 +1076,12 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                         Icons.RoundedFilled.KeyboardArrowDown
                       },
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
 
                 if (showAdvanced) {
-                  Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                  Column(modifier = Modifier.fillMaxWidth()) {
                     SwitchPreference(
                       modifier = Modifier.settingsSearchTarget(R.string.pref_hearing_impaired_title),
                       value = wyzieHearingImpaired,
@@ -1104,7 +1103,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                       title = { Text(stringResource(R.string.pref_ai_subtitles_title)) },
                       summary = {
                         val current = aiOptions[wyzieAiSubtitles] ?: stringResource(R.string.pref_ai_subtitles_all)
-                        Text(current, color = MaterialTheme.colorScheme.outline)
+                        Text(current, color = MaterialTheme.colorScheme.onSurfaceVariant)
                       },
                       values = aiOptions,
                       selectedValues = setOf(wyzieAiSubtitles),
@@ -1126,7 +1125,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                           } else {
                             wyzieFormats.mapNotNull { WyzieFormats.ALL[it] }.joinToString(", ")
                           }
-                        Text(summaryText, color = MaterialTheme.colorScheme.outline)
+                        Text(summaryText, color = MaterialTheme.colorScheme.onSurfaceVariant)
                       },
                       values = WyzieFormats.ALL,
                       selectedValues = wyzieFormats,
@@ -1146,7 +1145,7 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                           } else {
                             wyzieEncodings.mapNotNull { WyzieEncodings.ALL[it] }.joinToString(", ")
                           }
-                        Text(summaryText, color = MaterialTheme.colorScheme.outline)
+                        Text(summaryText, color = MaterialTheme.colorScheme.onSurfaceVariant)
                       },
                       values = WyzieEncodings.ALL,
                       selectedValues = wyzieEncodings,
@@ -1233,18 +1232,21 @@ object SubtitlesPreferencesScreen : ScrollableSettingsScreen {
                 modifier =
                   Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
+                    .padding(
+                      horizontal = SettingsLayout.rowHorizontalPadding,
+                      vertical = SettingsLayout.rowVerticalPadding,
+                    ),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
               ) {
                 Text(
                   text = stringResource(R.string.pref_subtitle_search_attribution),
-                  style = MaterialTheme.typography.bodySmall,
+                  style = MaterialTheme.typography.bodyMedium,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                   text = stringResource(R.string.pref_subtitle_search_link),
-                  style = MaterialTheme.typography.bodySmall,
+                  style = MaterialTheme.typography.bodyMedium,
                   color = MaterialTheme.colorScheme.primary,
                   fontWeight = FontWeight.Bold,
                   modifier =
@@ -1436,7 +1438,8 @@ private fun SubtitleApiKeyPreference(
               },
               spec.providerName,
             ),
-          color = if (spec.value.isBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline,
+          color =
+            if (spec.value.isBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
       },
       textField = { value, onValueChange, _ ->
@@ -1446,7 +1449,7 @@ private fun SubtitleApiKeyPreference(
               spec.dialogTextRes?.let { stringResource(it) }
                 ?: stringResource(R.string.pref_subtitle_api_key_dialog_text, spec.providerName),
           )
-          TextField(
+          AppSecureTextField(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth(),
@@ -1456,9 +1459,9 @@ private fun SubtitleApiKeyPreference(
                   ?: stringResource(R.string.pref_subtitle_api_key_placeholder),
               )
             },
-            singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+            textObfuscationMode =
+              if (showApiKey) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
             trailingIcon = {
               Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(

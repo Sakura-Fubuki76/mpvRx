@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,6 +76,9 @@ fun PlaybackSpeedSheet(
       speedHaptics.move(speed, target)
     }
   }
+  // Slider drags stay local (label live) and commit once on release: writing
+  // speed on every drag tick re-trims the native audio queue each time.
+  var sliderSpeed by remember(speed) { mutableFloatStateOf(speed.coerceIn(0.1f, 4f)) }
   PlayerSheet(
     onDismissRequest = onDismissRequest,
     title = stringResource(R.string.btn_label_speed),
@@ -93,7 +97,7 @@ fun PlaybackSpeedSheet(
         val stackValue = maxWidth < 240.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
         val valueLabel: @Composable () -> Unit = {
           Text(
-            text = "${speed.toFixed(2)}x",
+            text = "${sliderSpeed.toFixed(2)}x",
             modifier = Modifier.widthIn(min = 48.dp),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
@@ -108,7 +112,10 @@ fun PlaybackSpeedSheet(
           ) {
             if (!stackValue) valueLabel()
             RepeatingIconButton(
-              onClick = { adjustSpeed((speed - 0.05f).coerceAtLeast(0.05f)) },
+              onClick = {
+                sliderSpeed = (sliderSpeed - 0.05f).coerceAtLeast(0.1f)
+                adjustSpeed(sliderSpeed)
+              },
               enabled = speedControlEnabled,
               modifier = Modifier.size(48.dp),
             ) {
@@ -119,8 +126,15 @@ fun PlaybackSpeedSheet(
               )
             }
             Slider(
-              value = speed,
-              onValueChange = { adjustSpeed((it * 20).roundToInt() / 20f) },
+              value = sliderSpeed,
+              onValueChange = { dragged ->
+                val target = (dragged * 20).roundToInt() / 20f
+                if (kotlin.math.abs(target - sliderSpeed) > 0.001f) {
+                  speedHaptics.move(sliderSpeed, target)
+                  sliderSpeed = target
+                }
+              },
+              onValueChangeFinished = { adjustSpeed(sliderSpeed) },
               valueRange = 0.1f..4f,
               enabled = speedControlEnabled,
               modifier =
@@ -129,7 +143,10 @@ fun PlaybackSpeedSheet(
                   .tvFocusHighlight(MaterialTheme.shapes.small, enabled = speedControlEnabled),
             )
             RepeatingIconButton(
-              onClick = { adjustSpeed((speed + 0.05f).coerceAtMost(4f)) },
+              onClick = {
+                sliderSpeed = (sliderSpeed + 0.05f).coerceAtMost(4f)
+                adjustSpeed(sliderSpeed)
+              },
               enabled = speedControlEnabled,
               modifier = Modifier.size(48.dp),
             ) {
@@ -160,10 +177,13 @@ fun PlaybackSpeedSheet(
         ) {
           items(speedPresets, key = { it }) { presetSpeed ->
             val isDefault = defaultPresets.any { kotlin.math.abs(it - presetSpeed) < 0.001f }
+            val isSelected = kotlin.math.abs(presetSpeed - sliderSpeed) < 0.01f
+            val frostedGlass = app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerGlassSurfaceActive.current
 
             FilterChip(
-              selected = kotlin.math.abs(presetSpeed - speed) < 0.01f,
+              selected = isSelected,
               onClick = {
+                sliderSpeed = presetSpeed
                 if (kotlin.math.abs(presetSpeed - speed) > 0.001f) {
                   onSpeedChange(presetSpeed)
                   actionHaptics.selection(true)
@@ -172,43 +192,60 @@ fun PlaybackSpeedSheet(
               label = { Text("${presetSpeed.toFixed(2)}") },
               leadingIcon = null,
               enabled = speedControlEnabled,
+              border =
+                if (frostedGlass) {
+                  androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = if (isSelected) 0.34f else 0.14f),
+                  )
+                } else {
+                  androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+                    enabled = speedControlEnabled,
+                    selected = isSelected,
+                  )
+                },
               colors =
                 androidx.compose.material3.FilterChipDefaults.filterChipColors(
                   containerColor =
-                    if (isDefault) {
-                      playerSheetSelectionColor(false)
-                    } else {
-                      MaterialTheme.colorScheme.tertiaryContainer
+                    when {
+                      frostedGlass -> playerSheetSelectionColor(false)
+                      isDefault -> playerSheetSelectionColor(false)
+                      else -> MaterialTheme.colorScheme.tertiaryContainer
                     },
                   labelColor =
-                    if (isDefault) {
-                      MaterialTheme.colorScheme.onSurface
-                    } else {
-                      MaterialTheme.colorScheme.onTertiaryContainer
+                    when {
+                      frostedGlass -> MaterialTheme.colorScheme.onSurfaceVariant
+                      isDefault -> MaterialTheme.colorScheme.onSurface
+                      else -> MaterialTheme.colorScheme.onTertiaryContainer
                     },
                   selectedContainerColor = playerSheetSelectionColor(true),
-                  selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                  selectedLabelColor =
+                    if (frostedGlass) {
+                      MaterialTheme.colorScheme.onSurface
+                    } else {
+                      MaterialTheme.colorScheme.onSecondaryContainer
+                    },
                 ),
             )
           }
         }
 
         // Add / Remove Preset Buttons
-        val isCurrentSpeedSaved = speedPresets.any { kotlin.math.abs(it - speed) < 0.001f }
-        val isDefaultPreset = defaultPresets.any { kotlin.math.abs(it - speed) < 0.001f }
+        val isCurrentSpeedSaved = speedPresets.any { kotlin.math.abs(it - sliderSpeed) < 0.001f }
+        val isDefaultPreset = defaultPresets.any { kotlin.math.abs(it - sliderSpeed) < 0.001f }
 
         if (isCurrentSpeedSaved && !isDefaultPreset) {
           PlayerSheetAction(
             icon = Icons.RoundedFilled.Remove,
             label = stringResource(R.string.ui_remove),
-            onClick = { onRemoveSpeedPreset(speed) },
+            onClick = { onRemoveSpeedPreset(sliderSpeed) },
             enabled = speedControlEnabled,
           )
         } else if (!isCurrentSpeedSaved) {
           PlayerSheetAction(
             icon = Icons.RoundedFilled.Add,
             label = stringResource(R.string.ui_add),
-            onClick = { onAddSpeedPreset(speed) },
+            onClick = { onAddSpeedPreset(sliderSpeed) },
             enabled = speedControlEnabled,
           )
         }
@@ -229,6 +266,7 @@ fun PlaybackSpeedSheet(
         summaryStyle = MaterialTheme.typography.bodySmall,
         compact = true,
       )
+
     }
   }
 }

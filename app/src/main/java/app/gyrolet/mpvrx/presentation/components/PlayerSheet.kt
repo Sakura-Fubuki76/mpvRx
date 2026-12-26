@@ -11,6 +11,9 @@
 
 package app.gyrolet.mpvrx.presentation.components
 
+import androidx.compose.runtime.DisposableEffect
+import app.gyrolet.mpvrx.presentation.crash.UiDiagnostics
+
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector
@@ -289,6 +292,7 @@ fun PlayerSheet(
       contentAlignment = Alignment.BottomCenter,
     ) {
       val sheetShape = bottomAttachedSheetShape(television)
+      // Keep the frosted container theme-derived so onSurface content reads in light and dark mode.
       val baseContainerColor = surfaceColor ?: MaterialTheme.colorScheme.surfaceContainerHigh
       val canDrag = !television && dragToDismiss
       val dragEnabled = canDrag && opened && !closing
@@ -370,6 +374,11 @@ fun PlayerSheet(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
                 .padding(bottom = if (isImeVisible) 0.dp else 4.dp),
           ) { resize ->
+            val diagnosticSheetName = title ?: "PlayerSheet"
+            DisposableEffect(diagnosticSheetName) {
+              UiDiagnostics.onSheetEntered(diagnosticSheetName)
+              onDispose { UiDiagnostics.onSheetExited(diagnosticSheetName) }
+            }
             SheetOpeningHandle(
               resize = resize,
               showDragHandle = showDragHandle && canDrag,
@@ -484,7 +493,19 @@ fun PlayerSheetDragHandle(
 
 @Composable
 internal fun SheetHeaderIcon(icon: AppIcon?) {
-  if (icon != null) Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+  if (icon != null) {
+    Icon(
+      icon,
+      null,
+      Modifier.size(22.dp),
+      tint =
+        if (LocalPlayerGlassSurfaceActive.current) {
+          MaterialTheme.colorScheme.onSurface
+        } else {
+          MaterialTheme.colorScheme.primary
+        },
+    )
+  }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -578,7 +599,12 @@ fun PlayerSheetSectionHeader(
     Surface(
       modifier = Modifier.size(width = 4.dp, height = 24.dp),
       shape = MaterialTheme.shapes.extraSmall,
-      color = MaterialTheme.colorScheme.primary,
+      color =
+        if (LocalPlayerGlassSurfaceActive.current) {
+          MaterialTheme.colorScheme.onSurface
+        } else {
+          MaterialTheme.colorScheme.primary
+        },
       content = {},
     )
     Text(
@@ -614,9 +640,9 @@ fun PlayerSheetAction(
         contentDescription = label,
         modifier = Modifier.size(22.dp),
         tint =
-          if (enabled &&
-            highlighted
-          ) {
+          if (enabled && highlighted) {
+            // Highlighted means the Monet accent, even on a glass surface: onSurface
+            // is the resting tint there, so branching on glass made active states invisible.
             MaterialTheme.colorScheme.primary
           } else {
             androidx.compose.material3.LocalContentColor.current

@@ -608,7 +608,12 @@ private inline fun LazyGridScope.browserSection(
         BrowserSectionHeader(header, topPadding)
       }
     }
-    items(items, key = { it.path }, span = { GridItemSpan(itemSpan) }) { itemContent(it) }
+    items(
+      items,
+      key = { it.path },
+      span = { GridItemSpan(itemSpan) },
+      contentType = { if (it.isDirectory) "network_folder" else "network_file" },
+    ) { itemContent(it) }
   }
 }
 
@@ -624,7 +629,11 @@ private inline fun LazyListScope.browserSection(
         BrowserSectionHeader(header, topPadding)
       }
     }
-    items(items, key = { it.path }) { itemContent(it) }
+    items(
+      items,
+      key = { it.path },
+      contentType = { if (it.isDirectory) "network_folder" else "network_file" },
+    ) { itemContent(it) }
   }
 }
 

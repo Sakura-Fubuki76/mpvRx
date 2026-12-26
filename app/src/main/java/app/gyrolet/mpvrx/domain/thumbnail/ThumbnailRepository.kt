@@ -26,10 +26,12 @@ import app.gyrolet.mpvrx.domain.archive.ZipArchiveMedia
 import app.gyrolet.mpvrx.domain.cloud.CloudKeyframeExtractor
 import app.gyrolet.mpvrx.domain.media.model.Video
 import app.gyrolet.mpvrx.domain.network.NetworkConnection
+import app.gyrolet.mpvrx.domain.network.NetworkImageRepository
 import app.gyrolet.mpvrx.preferences.ThumbnailGenerator
 import app.gyrolet.mpvrx.preferences.ThumbnailMode
 import app.gyrolet.mpvrx.repository.NetworkRepository
 import app.gyrolet.mpvrx.ui.player.resolveLocalPath
+import app.gyrolet.mpvrx.utils.media.CueSheet
 import `is`.xyz.mpv.FastThumbnails
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -65,6 +67,7 @@ import kotlin.math.roundToInt
 
 private const val NETWORK_THUMBNAIL_FAILURE_RETRY_MS = 30_000L
 private const val LOCAL_THUMBNAIL_FAILURE_RETRY_MS = 60_000L
+private const val RESOLVED_PATH_TTL_MS = 60_000L
 private const val AUDIO_ARTWORK_SMALL_TIER_PX = 256
 private const val IDENTITY_CACHE_TTL_MS = 30_000L
 
@@ -110,6 +113,9 @@ class ThumbnailRepository(
   private val networkRepository by lazy {
     KoinJavaComponent.get<NetworkRepository>(NetworkRepository::class.java)
   }
+  private val networkImageRepository by lazy {
+    KoinJavaComponent.get<NetworkImageRepository>(NetworkImageRepository::class.java)
+  }
 
   /** Index-based MP4/MKV keyframe extraction for remote sources; resolved lazily through Koin. */
   private val cloudKeyframes by lazy {
@@ -128,12 +134,21 @@ class ThumbnailRepository(
   private val diskVideoBaseKeyCache = LruCache<String, CachedIdentity<String>>(2048)
   // Lets composition reuse keys already computed on worker threads.
   private val resolvedThumbnailKeys = LruCache<String, String>(4096)
+
+  // A thumbnail request builds memory and disk keys, then may check sidecar art or decode.
+  // All those steps used to re-query MediaStore for the same indexed URI.
+  private data class PathVersion(val uri: Uri, val path: String, val size: Long, val modified: Long)
+  private data class ResolvedPath(val path: String, val resolvedAt: Long)
+  private val resolvedContentPaths = LruCache<PathVersion, ResolvedPath>(2048)
+  private val pathResolutionLocks = Array(64) { Any() }
   private data class ResolvedMetadata(
     val size: Long,
     val dateModified: Long,
     val duration: Long,
   )
-  private val localMetadataCache = LruCache<String, CachedIdentity<ResolvedMetadata>>(2048)
+  private data class MetadataVersion(val source: String, val size: Long, val modified: Long, val duration: Long)
+  private data class CachedMetadata(val metadata: ResolvedMetadata, val resolvedAt: Long)
+  private val localMetadataCache = LruCache<MetadataVersion, CachedMetadata>(2048)
   private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val maxConcurrentFolders = 3
 
@@ -350,74 +365,6 @@ class ThumbnailRepository(
    * when there are no cached thumbnails to display. Call from a worker thread. */
   fun hasLocalCachedThumbnails(): Boolean = !localDiskDir.list().isNullOrEmpty()
 
-  /** Inspect the same cache identities used by the browser, without opening a media decoder. */
-  internal suspend fun inspectThumbnail(video: Video): ThumbnailInspection =
-    withContext(Dispatchers.IO) {
-      val network = isNetworkUrl(video.path)
-      val generator = browserPreferences.thumbnailGenerator.get()
-      val indexedVideo = if (network) {
-        video
-      } else {
-        // Prefer the browser's indexed identity when the report's duration is rounded differently.
-        val metadata = resolveLocalMetadata(video.copy(duration = 0L), canonicalLocalPath(video))
-        video.copy(
-          size = metadata.size,
-          dateModified = metadata.dateModified,
-          duration = metadata.duration.takeIf { it > 0L } ?: video.duration,
-        )
-      }
-      val identities = listOf(indexedVideo, video, video.copy(duration = 0L)).distinct()
-      val artworkTiers =
-        if (!network && isAudioArtwork(video)) {
-          AUDIO_ARTWORK_TIERS_PX.asReversed()
-        } else {
-          listOf(0)
-        }
-      val diskKeys =
-        identities.flatMap { identity -> artworkTiers.map { tier -> diskCacheKey(identity, generator, tier) } }.toMutableList()
-      if (network) {
-        diskKeys += networkThumbnailDiskKey(
-          networkThumbnailIdentity(video.path, null, video.size, video.dateModified),
-        )
-      }
-      val bases = identities.map { "${diskVideoBaseKey(it)}|" }
-      val suffix = "|${thumbnailModeKey()}|${thumbnailQualityKey()}" + thumbnailGeneratorCacheKey(video, generator)
-      val memoryBitmap = synchronized(memoryCache) {
-        memoryCache.snapshot().entries.firstOrNull { (key, bitmap) ->
-          !bitmap.isRecycled && bases.any { base -> key.startsWith(base) } && key.endsWith(suffix)
-        }?.value
-      }
-      val diskEntry = diskCacheLock.read {
-        val entries = diskKeys.distinct().mapNotNull { key ->
-          val file = File(if (network) networkDiskDir else localDiskDir, keyToFileName(key))
-          if (!file.isFile) return@mapNotNull null
-          val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-          runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
-          Triple(key, file, bounds)
-        }
-        entries.firstOrNull { (_, _, bounds) -> bounds.outWidth > 0 && bounds.outHeight > 0 } ?: entries.firstOrNull()
-      }
-      val diskPreview = diskEntry?.let { (key, _, _) -> readBitmapFromDisk(key, network) }
-      val preview = diskPreview ?: memoryBitmap
-      val bounds = diskEntry?.third
-      val file = diskEntry?.second
-      ThumbnailInspection(
-        cacheVideo = indexedVideo,
-        preview = preview,
-        generator = if (network) ThumbnailGenerator.Native else generator,
-        mode = browserPreferences.thumbnailMode.get(),
-        framePositionPercent = browserPreferences.thumbnailFramePosition.get(),
-        width = bounds?.outWidth?.takeIf { it > 0 } ?: preview?.width,
-        height = bounds?.outHeight?.takeIf { it > 0 } ?: preview?.height,
-        mimeType = bounds?.outMimeType,
-        filePath = file?.absolutePath,
-        fileSizeBytes = file?.length(),
-        modifiedAtMillis = file?.lastModified()?.takeIf { it > 0 },
-        cachedInMemory = memoryBitmap != null,
-        jpegEncoderQuality = THUMBNAIL_JPEG_QUALITY,
-      )
-    }
-
   fun getThumbnailFromMemory(
     video: Video,
     widthPx: Int,
@@ -454,6 +401,7 @@ class ThumbnailRepository(
     workLimits = WorkLimits(thumbnailParallelism())
     diskVideoBaseKeyCache.evictAll()
     resolvedThumbnailKeys.evictAll()
+    resolvedContentPaths.evictAll()
     localMetadataCache.evictAll()
     networkThumbnailFailedAt.evictAll()
     synchronized(localThumbnailFailedAt) { localThumbnailFailedAt.evictAll() }
@@ -579,11 +527,13 @@ class ThumbnailRepository(
     width: Int,
     height: Int,
     generator: ThumbnailGenerator = browserPreferences.thumbnailGenerator.get(),
-  ): String =
-    ("${memoryVideoBaseKey(video)}|$width|$height|${thumbnailModeKey()}|${thumbnailQualityKey()}" +
-      thumbnailGeneratorCacheKey(video, generator)).also { key ->
-      resolvedThumbnailKeys.put(peekIdentity(video, width, height, generator), key)
-    }
+  ): String {
+    val identity = peekIdentity(video, width, height, generator)
+    return (
+      "${memoryVideoBaseKey(video)}|$width|$height|${thumbnailModeKey()}|${thumbnailQualityKey()}" +
+        thumbnailGeneratorCacheKey(video, generator)
+    ).also { key -> resolvedThumbnailKeys.put(identity, key) }
+  }
 
   /**
    * Non-blocking peek for composition. Building a key can hit the filesystem or MediaStore, so this
@@ -684,7 +634,31 @@ class ThumbnailRepository(
         } else {
           video.uri
         }
-      val resolved = runCatching { targetUri.resolveLocalPath(context) }.getOrNull()
+      // Only cache provider identities with a known file version. Unknown or changed files
+      // must resolve afresh, and a missing path/permission is never cached as a success.
+      val version =
+        if (video.size > 0L && video.dateModified > 0L) {
+          PathVersion(targetUri, raw, video.size, video.dateModified)
+        } else {
+          null
+        }
+      val resolved =
+        if (version == null) {
+          runCatching { targetUri.resolveLocalPath(context) }.getOrNull()
+        } else {
+          // Requests for the same card can start together. Recheck within a small striped lock
+          // so one URI/version has at most one provider lookup in flight.
+          synchronized(pathResolutionLocks[(version.hashCode() and Int.MAX_VALUE) % pathResolutionLocks.size]) {
+            val cached = resolvedContentPaths.get(version)
+            if (cached != null && SystemClock.elapsedRealtime() - cached.resolvedAt < RESOLVED_PATH_TTL_MS) {
+              cached.path
+            } else {
+              runCatching { targetUri.resolveLocalPath(context) }.getOrNull()?.takeIf(String::isNotBlank)?.also {
+                resolvedContentPaths.put(version, ResolvedPath(it, SystemClock.elapsedRealtime()))
+              }
+            }
+          }
+        }
       if (!resolved.isNullOrBlank()) return resolved
     }
 
@@ -701,8 +675,11 @@ class ThumbnailRepository(
       return ResolvedMetadata(video.size, video.dateModified, video.duration)
     }
 
-    val cacheKey = "$source|${video.size}|${video.dateModified}|${video.duration}"
-    localMetadataCache.get(cacheKey)?.takeIf { it.isFresh() }?.let { return it.value }
+    val version = MetadataVersion(source, video.size, video.dateModified, video.duration)
+    // A path alone is not a version: an edited/replaced item may reuse it.
+    localMetadataCache.get(version)?.let { cached ->
+      if (SystemClock.elapsedRealtime() - cached.resolvedAt < RESOLVED_PATH_TTL_MS) return cached.metadata
+    }
 
     var size = video.size
     var dateModified = video.dateModified
@@ -752,7 +729,7 @@ class ThumbnailRepository(
     }
 
     val resolved = ResolvedMetadata(size, dateModified, duration)
-    localMetadataCache.put(cacheKey, CachedIdentity(resolved))
+    localMetadataCache.put(version, CachedMetadata(resolved, SystemClock.elapsedRealtime()))
     return resolved
   }
 
@@ -859,6 +836,9 @@ class ThumbnailRepository(
 
   private fun generateEmbeddedArtwork(video: Video, maxSize: Int): Bitmap? {
     val canonicalPath = canonicalLocalPath(video)
+    if (isAudioArtwork(video) && CueSheet.forAudioFile(canonicalPath) != null) {
+      EmbeddedArtworkResolver.decodeAudioSidecar(canonicalPath, maxSize)?.let { return it.scaleToThumbnailMax(maxSize) }
+    }
     // Some Android retrievers reject Matroska attachments or SAF providers. Their failure must
     // not prevent the independent container/sidecar artwork paths from being tried.
     val retrieverArtwork =
@@ -1540,6 +1520,14 @@ class ThumbnailRepository(
       operation.await()
     }
 
+  suspend fun getNetworkAudioArtwork(
+    connectionId: Long,
+    path: String,
+    maxSize: Int,
+  ): Bitmap? =
+    networkImageRepository.getFolderCover(connectionId, path, maxSize)
+      ?: getThumbnailForNetworkSource(connectionId, path, minOf(maxSize, 512), minOf(maxSize, 512))
+
   suspend fun getThumbnailForNetworkSource(
     connectionId: Long,
     path: String,
@@ -1641,16 +1629,22 @@ class ThumbnailRepository(
         networkGenerationSemaphore.withPermit {
         (
           if (connection != null) {
-            getOpenListApiThumbnail(connection, path, widthPx, heightPx) ?: extractNetworkVideoFrameViaProxy(
-              path = path,
-              connection = connection,
-              strategy = strategy,
-              targetWidth = widthPx,
-              targetHeight = heightPx,
-              fileSize = fileSize,
-              mimeType = mimeType,
-              lastModified = lastModified,
-            )
+            connection
+              .takeIf {
+                app.gyrolet.mpvrx.utils.storage.FileTypeUtils
+                  .isAudioFile(File(path))
+              }?.let { networkImageRepository.getFolderCover(it.id, path, MAX_THUMBNAIL_SIZE) }
+              ?: getOpenListApiThumbnail(connection, path, widthPx, heightPx)
+              ?: extractNetworkVideoFrameViaProxy(
+                path = path,
+                connection = connection,
+                strategy = strategy,
+                targetWidth = widthPx,
+                targetHeight = heightPx,
+                fileSize = fileSize,
+                mimeType = mimeType,
+                lastModified = lastModified,
+              )
           } else {
             generateFastNetworkThumbnail(path, widthPx, heightPx)
           }

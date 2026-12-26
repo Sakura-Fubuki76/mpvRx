@@ -24,8 +24,12 @@ class AudioPreferences(
   val audioChannels = preferenceStore.getEnum("audio_channels", AudioChannels.AutoSafe)
   val volumeBoostCap = preferenceStore.getInt("audio_volume_boost_cap", 30)
   val ignoreAudioFocus = preferenceStore.getBoolean("ignore_audio_focus", false)
+  /** Music and audiobooks keep playing when mpvRx is removed from Recents; video always ends. */
+  val keepAudioOnTaskRemoved = preferenceStore.getBoolean("audio_keep_on_task_removed", true)
   val volumeNormalization = preferenceStore.getBoolean("audio_volume_normalization", false)
-  val spatialAudio = preferenceStore.getBoolean("audio_spatial_audio", false)
+
+  /** mpvlib's --audio-crossfade between songs that play one after another; 0 is off. */
+  val crossfadeSeconds = preferenceStore.getInt("audio_crossfade_seconds", 0)
   val drcEnabled = preferenceStore.getBoolean("audio_drc_enabled", false)
   val audioOutput = preferenceStore.getEnum("audio_output", AudioOutput.Auto)
   val audioPassthrough = preferenceStore.getEnum("audio_passthrough", AudioPassthrough.Off)
@@ -60,6 +64,12 @@ class AudioPreferences(
   val dualPaneForTablet = preferenceStore.getBoolean("audio_dual_pane_for_tablet", true)
   val audioAmbientMode = preferenceStore.getBoolean("audio_ambient_mode", true)
   val immersiveArtwork = preferenceStore.getBoolean("audio_immersive_artwork", false)
+  val swipeArtworkToSeek = preferenceStore.getBoolean("audio_swipe_artwork_to_seek", false)
+  val tapArtworkSideToSeek = preferenceStore.getBoolean("audio_tap_artwork_side_to_seek", true)
+
+  // Pinching the cover in the non-immersive music player sets this; it has no settings entry.
+  val fullArtwork = preferenceStore.getBoolean("audio_full_artwork", false)
+
   val animatedAlbumArtwork = preferenceStore.getBoolean("audio_animated_album_artwork", false)
   val animatedArtworkAppleMusic = preferenceStore.getBoolean("audio_animated_artwork_apple_music", true)
   val animatedArtworkTidal = preferenceStore.getBoolean("audio_animated_artwork_tidal", true)
@@ -67,6 +77,7 @@ class AudioPreferences(
   val spotifySpDcCookie = preferenceStore.getString("spotify_sp_dc_cookie", "")
   val highQualityArtwork = preferenceStore.getBoolean("audio_high_quality_artwork", true)
   val audioWavySeekbar = preferenceStore.getBoolean("audio_wavy_seekbar", true)
+  val showVolumeSlider = preferenceStore.getBoolean("audio_show_volume_slider", false)
   val enabledMusicTabs =
     preferenceStore.getStringSet(
       "enabled_music_tabs",
@@ -86,6 +97,7 @@ class AudioPreferences(
 
   /** Fetch from external lyric providers automatically only when local lyrics are absent. */
   val lyricsAutoFetchOnline = preferenceStore.getBoolean("lyrics_auto_fetch_online", true)
+  val lyricsEstimatedWordAnimation = preferenceStore.getBoolean("lyrics_estimated_word_animation", false)
   val lyricsAutoTranslate = preferenceStore.getBoolean("lyrics_auto_translate", false)
   val lyricsTargetLanguage = preferenceStore.getString("lyrics_target_language", "en")
   val lyricsTranslationDisplayMode =
@@ -113,6 +125,10 @@ class AudioPreferences(
       preferenceStore.getBoolean("audio_player_background_playback"),
       preferenceStore.getBoolean("play_audio_after_screen_lock"),
     ).filter { it.isSet() }.forEach { it.delete() }
+  }
+
+  companion object {
+    const val MAX_CROSSFADE_SECONDS = 12
   }
 }
 
@@ -186,5 +202,8 @@ enum class AudioChannels(
   AutoSafe(R.string.pref_audio_channels_auto_safe, "audio-channels", "auto-safe"),
   Mono(R.string.pref_audio_channels_mono, "audio-channels", "mono"),
   Stereo(R.string.pref_audio_channels_stereo, "audio-channels", "stereo"),
+
+  /** Keep a 5.1 layout instead of letting the device fold a surround track to stereo. */
+  Surround51(R.string.pref_audio_channels_surround, "audio-channels", "5.1"),
   ReverseStereo(R.string.pref_audio_channels_stereo_reversed, "af", "pan=[stereo|c0=c1|c1=c0]"),
 }

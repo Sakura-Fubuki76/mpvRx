@@ -26,6 +26,19 @@
 -keep class org.jsoup.** { *; }
 -keep class androidx.compose.runtime.Latch { *; }
 -keep class androidx.core.view.WindowInsetsControllerCompat* { *; }
+# Sora's EventManager dispatches by exact event class, but R8 merges look-alike
+# (CodeEditor, Boolean) event classes in release builds (LayoutStateChangeEvent has
+# no class of its own in the 3.3.0 mapping), so receivers registered for a sibling
+# event type are invoked with the wrong event instance and their bridge casts crash
+# editor construction. Keep every Sora event class distinct and unmerged.
+-keep class io.github.rosemoe.sora.event.** { *; }
+# R8 merges OkHttp's IdnaMappingTable into the hostname canonicalization class in
+# release builds and drops its `ranges` table initialization, so the first URL parse
+# (for example the startup update check) dereferences a null ranges string: an NPE
+# in interpreted code, or a SIGSEGV at 0x8 in JIT-compiled code (#1182;
+# square/okhttp#8574). Keep the table and its singleton holder distinct and unmerged.
+-keep class okhttp3.internal.idn.IdnaMappingTable { *; }
+-keep class okhttp3.internal.idn.IdnaMappingTableInstanceKt { *; }
 # Native code resolves bridge classes, fields and callbacks by their original JNI names/signatures.
 # Keep private members too; they are entry points that are invisible to R8's Java call graph.
 -keep class is.xyz.mpv.** { *; }
@@ -92,3 +105,6 @@
 
 # JNI symbol names used by the migrated yume-lib bridge.
 -keep class app.gyrolet.mpvrx.domain.cloud.YuvToBitmapBridge { *; }
+
+# UI jank diagnostics use route class names; preserve names, not route fields or methods.
+-keepnames class * implements app.gyrolet.mpvrx.presentation.Screen

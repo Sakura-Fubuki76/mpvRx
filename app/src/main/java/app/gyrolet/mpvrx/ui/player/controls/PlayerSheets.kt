@@ -22,7 +22,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -42,6 +41,7 @@ import app.gyrolet.mpvrx.ui.browser.dialogs.subtitlePickerExtensions
 import app.gyrolet.mpvrx.ui.mediainfo.PlaybackMediaInfoSheet
 import app.gyrolet.mpvrx.ui.player.Decoder
 import app.gyrolet.mpvrx.ui.player.Panels
+import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.PlayerViewModel
 import app.gyrolet.mpvrx.ui.player.Sheets
 import app.gyrolet.mpvrx.ui.player.TrackNode
@@ -50,7 +50,6 @@ import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AmbientSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AspectRatioSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AudioOutputSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AudioPropertiesSheet
-import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AudioPropertyItem
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AudioTracksSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.ChaptersSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.DecodersSheet
@@ -68,7 +67,6 @@ import app.gyrolet.mpvrx.ui.player.controls.components.sheets.SubtitlesSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.VideoQualitySheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.VideoZoomSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.VisualizerStyleSheet
-import app.gyrolet.mpvrx.ui.player.setTrackSelectionId
 import app.gyrolet.mpvrx.ui.tv.TvDocumentUris
 import app.gyrolet.mpvrx.ui.tv.TvPickerActivity
 import app.gyrolet.mpvrx.utils.device.DeviceFormFactor
@@ -113,7 +111,7 @@ fun PlayerSheets(
   onAddSpeedPreset: (Float) -> Unit,
   onRemoveSpeedPreset: (Float) -> Unit,
   // More sheet
-  onStartSleepTimer: (Int) -> Unit,
+  onStartSleepTimer: (Int, Boolean) -> Unit,
   onOpenPanel: (Panels) -> Unit,
   onShowSheet: (Sheets) -> Unit,
   onDismissRequest: () -> Unit,
@@ -122,6 +120,8 @@ fun PlayerSheets(
 ) {
   val context = LocalContext.current
   val isTelevision = DeviceFormFactor.isTelevision(context)
+  val playbackQueue by PlaybackSession.queue.composeCollectAsState()
+  val networkSource = playbackQueue.currentItem?.networkSource
   val qualityDownloadAction = rememberQualityDownloadAction(viewModel)
   val advancedPreferences = koinInject<AdvancedPreferences>()
   val storedConfigOverrides by advancedPreferences.mpvConfOverrides.collectAsState()
@@ -179,10 +179,36 @@ fun PlayerSheets(
         }
 
       var showFilePicker by remember { mutableStateOf(false) }
+      var showNetworkSubtitlePicker by remember { mutableStateOf(false) }
+
+      // A sidecar next to a network video belongs to the same connection, so open the
+      // browser at the video's folder instead of local device storage (#1159).
+      if (showNetworkSubtitlePicker && networkSource != null) {
+        app.gyrolet.mpvrx.ui.player.controls.components.sheets.NetworkTrackPickerSheet(
+          connectionId = networkSource.connectionId,
+          initialPath =
+            app.gyrolet.mpvrx.domain.network.NetworkPath
+              .from(networkSource.relativePath)
+              .segments
+              .dropLast(1)
+              .joinToString("/"),
+          allowedExtensions = subtitlePickerExtensions,
+          title =
+            androidx.compose.ui.res
+              .stringResource(app.gyrolet.mpvrx.R.string.player_sheets_add_ext_sub),
+          onDismissRequest = { showNetworkSubtitlePicker = false },
+          onFileSelected = { file, connectionId ->
+            showNetworkSubtitlePicker = false
+            viewModel.addNetworkSubtitle(connectionId, file)
+          },
+          onSystemPickerRequest = openSystemSubtitlePicker,
+        )
+      }
 
       if (showFilePicker) {
         app.gyrolet.mpvrx.ui.browser.dialogs.FilePickerDialog(
           isOpen = true,
+          showSearch = false,
           currentPath = savedPickerPath,
           onDismiss = { showFilePicker = false },
           onPathChanged = { path ->
@@ -235,6 +261,7 @@ fun PlayerSheets(
         subtitleSelectionIndicator = subtitleSelectionIndicator,
         onAddSubtitle = {
           when {
+            networkSource != null -> showNetworkSubtitlePicker = true
             isTelevision ->
               subtitlesPicker.launch(
                 TrackFileRequest(subtitleMimeTypes, subtitlePickerExtensions, savedPickerPath, matchToName),
@@ -271,9 +298,7 @@ fun PlayerSheets(
         realtimeSubsEnabled = realtimeSubsEnabled,
         subtitlesOff = subtitlesOff,
         onDisableSubtitles = {
-          setTrackSelectionId("sid", null)
-          setTrackSelectionId("secondary-sid", null)
-          subtitlesPreferences.autoEnableSubtitles.set(false)
+          viewModel.disableSubtitles()
           if (isTelevision) onDismissRequest()
         },
       )
@@ -350,6 +375,7 @@ fun PlayerSheets(
         }
 
       var showAudioFilePicker by remember { mutableStateOf(false) }
+      var showNetworkAudioPicker by remember { mutableStateOf(false) }
 
       val audioAllowedExtensions =
         remember {
@@ -410,9 +436,34 @@ fun PlayerSheets(
           )
         }
 
+      // Same-source browsing for external audio; the video folder usually holds the
+      // companion audio track too.
+      if (showNetworkAudioPicker && networkSource != null) {
+        app.gyrolet.mpvrx.ui.player.controls.components.sheets.NetworkTrackPickerSheet(
+          connectionId = networkSource.connectionId,
+          initialPath =
+            app.gyrolet.mpvrx.domain.network.NetworkPath
+              .from(networkSource.relativePath)
+              .segments
+              .dropLast(1)
+              .joinToString("/"),
+          allowedExtensions = audioAllowedExtensions,
+          title =
+            androidx.compose.ui.res
+              .stringResource(app.gyrolet.mpvrx.R.string.player_sheets_external_audio_tracks),
+          onDismissRequest = { showNetworkAudioPicker = false },
+          onFileSelected = { file, connectionId ->
+            showNetworkAudioPicker = false
+            viewModel.addNetworkAudio(connectionId, file)
+          },
+          onSystemPickerRequest = openSystemAudioPicker,
+        )
+      }
+
       if (showAudioFilePicker) {
         app.gyrolet.mpvrx.ui.browser.dialogs.FilePickerDialog(
           isOpen = true,
+          showSearch = false,
           title =
             androidx.compose.ui.res.stringResource(
               app.gyrolet.mpvrx.R.string.player_sheets_external_audio_tracks,
@@ -445,6 +496,7 @@ fun PlayerSheets(
         },
         onAddAudioTrack = {
           when {
+            networkSource != null -> showNetworkAudioPicker = true
             isTelevision ->
               audioPicker.launch(
                 TrackFileRequest(audioMimeTypes, audioAllowedExtensions, savedPickerPath, matchToName),
@@ -525,6 +577,7 @@ fun PlayerSheets(
       SleepTimerSheet(
         remainingTime = sleepTimerTimeRemaining,
         onStartTimer = onStartSleepTimer,
+        onEndOfCurrentVideo = viewModel::sleepAtCurrentVideoEnd,
         onDismissRequest = onDismissRequest,
       )
     }
@@ -560,6 +613,11 @@ fun PlayerSheets(
       val customRatiosSet by playerPreferences.customAspectRatios.collectAsState()
       val currentRatio by viewModel.currentAspectRatio.composeCollectAsState()
       val currentMode by viewModel.videoAspect.composeCollectAsState()
+      val advancedZoomEnabled by viewModel.advancedZoomEnabled.composeCollectAsState()
+      val videoScaleX by viewModel.videoScaleX.composeCollectAsState()
+      val videoScaleY by viewModel.videoScaleY.composeCollectAsState()
+      val videoPanX by viewModel.videoPanX.composeCollectAsState()
+      val videoPanY by viewModel.videoPanY.composeCollectAsState()
       val customRatios =
         customRatiosSet.mapNotNull { str ->
           val parts = str.split("|")
@@ -592,6 +650,18 @@ fun PlayerSheets(
             viewModel.changeVideoAspect(app.gyrolet.mpvrx.ui.player.VideoAspect.Fit)
           }
         },
+        advancedZoomEnabled = advancedZoomEnabled,
+        videoScaleX = videoScaleX,
+        videoScaleY = videoScaleY,
+        onAdvancedZoomToggle = viewModel::setAdvancedZoomEnabled,
+        onScaleXChange = viewModel::setVideoScaleX,
+        onScaleYChange = viewModel::setVideoScaleY,
+        onResetAdvancedZoom = viewModel::resetAdvancedZoom,
+        videoPanX = videoPanX,
+        videoPanY = videoPanY,
+        onPanXChange = { viewModel.setVideoPan(it, videoPanY) },
+        onPanYChange = { viewModel.setVideoPan(videoPanX, it) },
+        panControlEnabled = setOf("video-pan-x", "video-pan-y").any { it !in configOwnedOptions },
         onDismissRequest = onDismissRequest,
       )
     }
@@ -652,6 +722,9 @@ fun PlayerSheets(
             onReorder = { from, to ->
               viewModel.reorderPlaylistItem(from, to)
             },
+            onRemove = { index ->
+              viewModel.removePlaylistItem(index)
+            },
             totalCount = totalCount,
             isM3UPlaylist = isM3U,
             playerPreferences = playerPreferences,
@@ -706,39 +779,11 @@ fun PlayerSheets(
         onOpenAudioInfo = { onShowSheet(Sheets.AudioProperties) },
       )
 
-    Sheets.AudioProperties -> {
-      val playback by app.gyrolet.mpvrx.ui.player.PlaybackSession.state
-        .collectAsState()
-      val metadata by app.gyrolet.mpvrx.ui.player.PlaybackSession.propNode["metadata"]
-        .collectAsState()
-      val tracks by viewModel.audioTracks.collectAsState()
-      val sampleRate by app.gyrolet.mpvrx.ui.player.PlaybackSession.propInt["audio-params/samplerate"]
-        .collectAsState()
-      androidx.compose.runtime.key(playback.generation) {
-        val artwork =
-          rememberAudioAlbumArt(
-            pathOrUri = playback.currentItem?.originalUri,
-            artworkUri = playback.currentItem?.artworkUri,
-          )
-        val properties by produceState<List<AudioPropertyItem>?>(
-          null,
-          playback.phase,
-          metadata,
-          tracks,
-          sampleRate,
-        ) {
-          value = viewModel.getAudioPropertiesData()
-        }
-        AudioPropertiesSheet(
-          properties = properties.orEmpty(),
-          onDismissRequest = onDismissRequest,
-          isLoading = properties == null,
-          artwork = artwork,
-          mediaTitle = playback.currentItem?.title,
-          artistName = playback.currentItem?.artist,
-        )
-      }
-    }
+    Sheets.AudioProperties ->
+      AudioPropertiesSheet(
+        onDismissRequest = onDismissRequest,
+        onOpenOutput = { onShowSheet(Sheets.AudioOutput) },
+      )
 
     Sheets.VisualizerStyle -> {
       val audioPreferences = koinInject<app.gyrolet.mpvrx.preferences.AudioPreferences>()

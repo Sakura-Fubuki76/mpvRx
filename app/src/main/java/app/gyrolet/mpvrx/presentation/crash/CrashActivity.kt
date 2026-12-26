@@ -15,10 +15,8 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,7 +60,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -74,11 +71,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.coroutineScope
 import app.gyrolet.mpvrx.BuildConfig
+import app.gyrolet.mpvrx.preferences.preference.defaultSharedPreferences
 import app.gyrolet.mpvrx.MainActivity
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.theme.MpvrxTheme
+import app.gyrolet.mpvrx.utils.enableEdgeToEdgeCompat
 import `is`.xyz.mpv.Utils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -103,10 +102,7 @@ class CrashActivity : AppCompatActivity() {
     setContent {
       MpvrxTheme(loadDownloadedFonts = false) {
         val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-        SideEffect {
-          val bars = SystemBarStyle.auto(Color.Transparent.toArgb(), Color.Transparent.toArgb()) { dark }
-          enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-        }
+        SideEffect { enableEdgeToEdgeCompat(dark) }
         CrashScreen()
       }
     }
@@ -160,6 +156,31 @@ class CrashActivity : AppCompatActivity() {
         throw cancellation
       } catch (_: Exception) {
         Toast.makeText(this@CrashActivity, R.string.crash_screen_copy_failed, Toast.LENGTH_LONG).show()
+      }
+    }
+  }
+
+  private var savingReport by mutableStateOf(false)
+
+  private fun saveReport() {
+    val report = reportFile ?: return
+    if (savingReport) return
+    savingReport = true
+    lifecycle.coroutineScope.launch {
+      try {
+        val result = withContext(Dispatchers.IO) {
+          val uri = defaultSharedPreferences().getString("mpv_conf_storage_location_uri", null)
+          if (uri.isNullOrBlank()) return@withContext R.string.debug_logs_config_required
+          val saved = saveDebugLogsToConfigDir(this@CrashActivity, uri, report.readText(), crashReport = true)
+          if (saved == null) R.string.debug_logs_config_save_failed else R.string.crash_config_saved
+        }
+        Toast.makeText(this@CrashActivity, result, Toast.LENGTH_LONG).show()
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: Exception) {
+        Toast.makeText(this@CrashActivity, R.string.debug_logs_config_save_failed, Toast.LENGTH_LONG).show()
+      } finally {
+        savingReport = false
       }
     }
   }
@@ -236,17 +257,19 @@ class CrashActivity : AppCompatActivity() {
           appendLine(appLog)
         }.toString()
 
-    fun collectDeviceInfo(): String =
-      """
-      App version: ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})
-      Android version: ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT})
-      Device brand: ${Build.BRAND}
-      Device manufacturer: ${Build.MANUFACTURER}
-      Device model: ${Build.MODEL} (${Build.DEVICE})
-      MPV version: ${Utils.VERSIONS.mpv}
-      ffmpeg version: ${Utils.VERSIONS.ffmpeg}
-      libplacebo version: ${Utils.VERSIONS.libPlacebo}
-      """.trimIndent()
+    fun collectDeviceInfo(includeFongMiFfmpegSuffix: Boolean = true): String {
+      val ffmpegVersion = Utils.VERSIONS.ffmpeg
+      return """
+        App version: ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})
+        Android version: ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT})
+        Device brand: ${Build.BRAND}
+        Device manufacturer: ${Build.MANUFACTURER}
+        Device model: ${Build.MODEL} (${Build.DEVICE})
+        MPV version: ${Utils.VERSIONS.mpv}
+        ffmpeg version: ${if (includeFongMiFfmpegSuffix) ffmpegVersion else ffmpegVersion.removeSuffix("-fongmi")}
+        libplacebo version: ${Utils.VERSIONS.libPlacebo}
+        """.trimIndent()
+    }
   }
 
   @Composable
@@ -405,6 +428,13 @@ class CrashActivity : AppCompatActivity() {
                 Icon(Icons.RoundedFilled.Share, null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.crash_screen_share))
+              }
+              FilledTonalButton(
+                onClick = ::saveReport,
+                enabled = reportFile != null && !savingReport,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(stringResource(R.string.crash_save_to_config))
               }
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 TextButton(
