@@ -165,6 +165,25 @@ internal object RemoteImageLoader {
     memoryCache.put(ImageKey(url, MAX_IMAGE_DIMENSION), bitmap)
   }
 
+  /**
+   * Decodes an already-cached image from memory or local disk without triggering any network I/O.
+   */
+  suspend fun loadCachedOnly(
+    context: Context,
+    url: String,
+    maxDimensionPx: Int = 256,
+  ): Bitmap? {
+    if (url.isBlank()) return null
+    val key = ImageKey(url, dimensionTier(maxDimensionPx))
+    getFromMemory(url, key.dimension)?.let { return it }
+    val cacheFile = File(File(context.applicationContext.cacheDir, CACHE_DIRECTORY), hash(url))
+    if (!cacheFile.isFile || cacheFile.length() <= 0L) return null
+    return decodeSemaphore.withPermit {
+      getFromMemory(url, key.dimension)
+        ?: decodeSampled(cacheFile, key.dimension)?.also { memoryCache.put(key, it) }
+    }
+  }
+
   suspend fun load(
     context: Context,
     client: OkHttpClient,

@@ -30,12 +30,16 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -62,6 +66,8 @@ class CloudMetadataRepository(
   private val storageScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
   private data class StorageScan(val revision: String, val job: kotlinx.coroutines.Job, val directories: CloudDirectoryValidation)
   private val storageScans = java.util.concurrent.ConcurrentHashMap<Long, StorageScan>()
+  private val _scanningConnections = MutableStateFlow<Set<Long>>(emptySet())
+  val scanningConnections: StateFlow<Set<Long>> = _scanningConnections.asStateFlow()
   private val probeFailureCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
   private val durationRefreshLock = Any()
   private val pendingDurationFolders = mutableMapOf<Long, MutableSet<String>>()
@@ -156,13 +162,20 @@ class CloudMetadataRepository(
     job.invokeOnCompletion { cause ->
       if (cause is CancellationException) directories.result.cancel(cause)
       else directories.result.complete(false)
+      if (storageScans[connection.id]?.job === job) {
+        _scanningConnections.update { it - connection.id }
+      }
     }
     storageScans[connection.id] = StorageScan(revision, job, directories)
+    _scanningConnections.update { it + connection.id }
     job.start()
     return directories.result
   }
 
-  fun cancelStorage(connectionId: Long) { storageScans.remove(connectionId)?.job?.cancel() }
+  fun cancelStorage(connectionId: Long) {
+    storageScans.remove(connectionId)?.job?.cancel()
+    _scanningConnections.update { it - connectionId }
+  }
 
   internal suspend fun cachedDirectory(connectionId: Long, rawPath: String): List<NetworkFile>? = withContext(Dispatchers.IO) {
     val path = NetworkPath.from(rawPath).value
@@ -249,6 +262,31 @@ class CloudMetadataRepository(
   }
 
   fun observeFolders(connectionId: Long) = dao.observeFolders(connectionId).distinctUntilChanged()
+
+  fun observeStorageSummaries(connectionIds: List<Long>): Flow<Map<Long, CloudStorageSummary>> {
+    val ids = connectionIds.distinct()
+    if (ids.isEmpty()) return flowOf(emptyMap())
+    return combine(dao.observeRootFolders(ids), dao.observeVideoCounts(ids)) { roots, counts ->
+      val rootById = roots.associateBy { it.connectionId }
+      val countById = counts.associate { it.connectionId to it.videoCount }
+      ids.mapNotNull { id ->
+        val root = rootById[id]
+        val indexedVideos = countById[id] ?: 0
+        if (root == null && indexedVideos == 0) {
+          null
+        } else {
+          id to CloudStorageSummary(
+            videoCount = maxOf(root?.videoCount ?: 0, indexedVideos),
+            folderCount = root?.folderCount ?: 0,
+            totalSize = root?.totalSize ?: 0L,
+            totalDurationMs = root?.totalDurationMs ?: 0L,
+            scanComplete = root?.scanComplete == true,
+            updatedAt = root?.updatedAt ?: 0L,
+          )
+        }
+      }.toMap()
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
+  }
 
   suspend fun registerIndexedFiles(connectionId: Long, files: List<NetworkFile>): List<NetworkFile> = withContext(Dispatchers.IO) {
     // OpenList search omits modified timestamps; absence must not invalidate a listed file's version.
@@ -491,3 +529,12 @@ class CloudMetadataRepository(
     }
   }
 }
+
+data class CloudStorageSummary(
+  val videoCount: Int,
+  val folderCount: Int,
+  val totalSize: Long,
+  val totalDurationMs: Long,
+  val scanComplete: Boolean,
+  val updatedAt: Long,
+)

@@ -21,9 +21,15 @@ class OpenListWebDavClientTest {
     var listing: ((String, Boolean) -> List<NetworkFile>)? = null
     var streams = 0
     var sizes = 0
+    var searches = 0
     override suspend fun getFileSize(path: String): Result<Long> {
       sizes++
       return if (available) Result.success(size) else Result.failure(IllegalStateException("No API"))
+    }
+    override suspend fun searchFiles(path: String, query: String): Result<List<NetworkFile>> {
+      searches++
+      return if (available) Result.success(listOf(NetworkFile("video.mp4", "$path/video.mp4", 100, false)))
+      else Result.failure(IllegalStateException("No API"))
     }
     override suspend fun connect(): Result<Unit> { connects++; connectedState = true; return Result.success(Unit) }
     override suspend fun connectForStream(): Result<Unit> { streamConnects++; connectedState = true; return Result.success(Unit) }
@@ -165,5 +171,16 @@ class OpenListWebDavClientTest {
     assertTrue(proxyClient.isConnected())
     assertEquals(0, dav.connects)
     assertEquals(1, api.streamConnects)
+  }
+
+  @Test fun knownNonOpenListServerSkipsApiSearchProbe() = runBlocking {
+    val dav = Fake(true)
+    val api = Fake(false)
+    val client = OpenListWebDavClient(connection(84), dav, api)
+    client.listFiles("/").getOrThrow()
+    val result = client.searchFiles("/", "video")
+    assertTrue(result.isFailure)
+    assertTrue(result.exceptionOrNull() is UnsupportedOperationException)
+    assertEquals(0, api.searches)
   }
 }

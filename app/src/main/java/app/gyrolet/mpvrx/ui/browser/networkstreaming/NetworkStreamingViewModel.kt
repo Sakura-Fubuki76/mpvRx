@@ -457,9 +457,13 @@ class NetworkStreamingViewModel(
   /**
    * Add a new network connection
    */
-  fun addConnection(connection: NetworkConnection) {
+  fun addConnection(
+    connection: NetworkConnection,
+    onAdded: ((Long) -> Unit)? = null,
+  ) {
     viewModelScope.launch {
-      repository.addConnection(connection)
+      val id = repository.addConnection(connection)
+      onAdded?.invoke(id)
     }
   }
 

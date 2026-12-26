@@ -139,6 +139,17 @@ abstract class CloudMetadataDao {
   @Query("SELECT * FROM cloud_folder_metadata WHERE connectionId = :connectionId")
   abstract fun observeFolders(connectionId: Long): Flow<List<CloudFolderMetadataEntity>>
 
+  @Query("SELECT * FROM cloud_folder_metadata WHERE path = '/' AND connectionId IN (:connectionIds)")
+  abstract fun observeRootFolders(connectionIds: List<Long>): Flow<List<CloudFolderMetadataEntity>>
+
+  @Query("""SELECT connectionId, COUNT(*) AS videoCount FROM cloud_directory_items
+    WHERE connectionId IN (:connectionIds) AND isDirectory = 0 AND (mimeType LIKE 'video/%'
+      OR lower(substr(name, -4)) IN ('.mp4','.mkv','.avi','.mov','.wmv','.flv','.m4v','.3gp','.3g2','.mpg','.m2v','.ogv','.mts','.vob','.f4v','.asf')
+      OR lower(substr(name, -5)) IN ('.webm','.mpeg','.m2ts','.divx','.xvid','.rmvb')
+      OR lower(substr(name, -3)) IN ('.ts','.rm'))
+    GROUP BY connectionId""")
+  abstract fun observeVideoCounts(connectionIds: List<Long>): Flow<List<CloudConnectionVideoCount>>
+
   @Query("SELECT * FROM cloud_folder_metadata WHERE connectionId = :connectionId AND path = :path")
   abstract suspend fun getFolder(connectionId: Long, path: String): CloudFolderMetadataEntity?
 
@@ -183,3 +194,8 @@ abstract class CloudMetadataDao {
     deleteFolders(connectionId)
   }
 }
+
+data class CloudConnectionVideoCount(
+  val connectionId: Long,
+  val videoCount: Int,
+)

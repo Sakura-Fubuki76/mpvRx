@@ -3,6 +3,7 @@ package app.gyrolet.mpvrx.ui.browser.networkstreaming
 import app.gyrolet.mpvrx.domain.network.NetworkFile
 import app.gyrolet.mpvrx.preferences.FolderViewMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CloudViewModeTest {
@@ -49,5 +50,32 @@ class CloudViewModeTest {
     assertEquals("/series/season1/ep1.mkv", previews["/series"]?.path)
     assertEquals("/movies/feature.mp4", previews["/movies"]?.path)
     assertEquals(null, previews["/empty"])
+  }
+
+  @Test fun formatsCloudStorageAddressOmittingDefaultPortsAndRootSlash() {
+    val httpsDefault = app.gyrolet.mpvrx.domain.network.NetworkConnection(
+      id = 1,
+      name = "NAS",
+      protocol = app.gyrolet.mpvrx.domain.network.NetworkProtocol.WEBDAV,
+      host = "nas.example.com",
+      port = 443,
+      path = "/dav/Anime",
+      useHttps = true,
+    )
+    val httpDefaultRoot = httpsDefault.copy(port = 80, path = "/", useHttps = false)
+    val customPort = httpsDefault.copy(port = 5244, path = "/dav", useHttps = false)
+    assertEquals("nas.example.com/dav/Anime", formatCloudStorageAddress(httpsDefault))
+    assertEquals("nas.example.com", formatCloudStorageAddress(httpDefaultRoot))
+    assertEquals("nas.example.com:5244/dav", formatCloudStorageAddress(customPort))
+  }
+
+  @Test fun sessionShuffledCandidatesStayStableWithinSessionAndVaryAcrossSeeds() {
+    val candidates = (1..20).map { "item-$it" }
+    val first = pickSessionShuffled(candidates, seed = 42L, connectionId = 7L)
+    val second = pickSessionShuffled(candidates, seed = 42L, connectionId = 7L)
+    val nextLaunch = pickSessionShuffled(candidates, seed = 99L, connectionId = 7L)
+    assertEquals(first, second)
+    assertEquals(candidates.toSet(), first.toSet())
+    assertTrue(first != nextLaunch)
   }
 }

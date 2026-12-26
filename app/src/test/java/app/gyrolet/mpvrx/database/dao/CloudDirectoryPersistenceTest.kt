@@ -145,6 +145,8 @@ class CloudDirectoryPersistenceTest {
     override suspend fun getFilesBelow(connectionId: Long, path: String): List<CloudDirectoryItemEntity> = error("Not used by these tests")
     override fun observeLibrary(connectionId: Long, path: String, videosOnly: Boolean): Flow<List<app.gyrolet.mpvrx.database.entities.CloudLibraryItem>> = error("Not used by these tests")
     override fun observeFolders(connectionId: Long): Flow<List<CloudFolderMetadataEntity>> = error("Not used by these tests")
+    override fun observeRootFolders(connectionIds: List<Long>): Flow<List<CloudFolderMetadataEntity>> = error("Not used by these tests")
+    override fun observeVideoCounts(connectionIds: List<Long>): Flow<List<CloudConnectionVideoCount>> = error("Not used by these tests")
     override suspend fun deleteVideos(connectionId: Long) = error("Not used by these tests")
     override suspend fun deleteItems(connectionId: Long) = error("Not used by these tests")
     override suspend fun deleteStates(connectionId: Long) = error("Not used by these tests")

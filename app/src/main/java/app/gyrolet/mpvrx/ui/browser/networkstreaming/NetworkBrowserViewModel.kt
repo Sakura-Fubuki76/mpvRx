@@ -350,27 +350,59 @@ class NetworkBrowserViewModel(
     val connection = _connection.value ?: return
     if (connection.protocol !in setOf(NetworkProtocol.OPENLIST, NetworkProtocol.WEBDAV) || query.isBlank()) return
     searchJob = viewModelScope.launch {
-      kotlinx.coroutines.delay(350)
-      app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("search.begin", connectionId, currentPath, "generation=$generation refresh=$forceRefresh queryKey=${query.hashCode().toUInt().toString(16)} length=${query.length}")
-      repository.searchFiles(connection, currentPath, query.trim()).onSuccess { indexed ->
-        if (generation != searchGeneration) return@onSuccess
-        val cached = (cloudMetadata.cachedFilesBelow(connectionId, currentPath) + _files.value)
-          .filter { it.name.contains(query.trim(), ignoreCase = true) }
-        val combined = app.gyrolet.mpvrx.domain.cloud.mergeCloudSearchResults(indexed, cached, query)
-        app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("search.sources", connectionId, currentPath,
-          "generation=$generation api=${indexed.size} cached=${cached.size} merged=${combined.size} normalized=${indexed.count { app.gyrolet.mpvrx.domain.network.NetworkPath.from(it.path).value != it.path }}")
-        val results = cloudMetadata.registerIndexedFiles(connectionId, combined)
-        scheduleThumbnails(connection, results)
-        kotlinx.coroutines.coroutineScope {
-
-          cloudMetadata.observeVideos(connectionId, results).collect {
-            if (generation == searchGeneration) {
-              _searchResults.value = it
-              app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("search.result", connectionId, currentPath, "generation=$generation count=${it.size}")
+      kotlinx.coroutines.delay(250)
+      val trimmed = query.trim()
+      app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("search.begin", connectionId, currentPath, "generation=$generation refresh=$forceRefresh queryKey=${trimmed.hashCode().toUInt().toString(16)} length=${trimmed.length}")
+      val cachedSubtree = cloudMetadata.cachedFilesBelow(connectionId, currentPath)
+      val localMatches = app.gyrolet.mpvrx.domain.cloud.filterLocalCloudSearch(cachedSubtree + _files.value, trimmed, currentPath)
+      if (generation != searchGeneration) return@launch
+      kotlinx.coroutines.coroutineScope {
+        var observeJob: Job? = null
+        if (localMatches.isNotEmpty()) {
+          scheduleThumbnails(connection, localMatches)
+          observeJob = launch {
+            cloudMetadata.observeVideos(connectionId, localMatches).collect { enriched ->
+              if (generation == searchGeneration) {
+                _searchResults.value = enriched
+                app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("search.local", connectionId, currentPath, "generation=$generation count=${enriched.size}")
+              }
             }
           }
         }
-      }.onFailure { if (generation == searchGeneration) _error.value = it.message }
+        val remoteResult = repository.searchFiles(connection, currentPath, trimmed)
+        if (generation != searchGeneration) {
+          observeJob?.cancel()
+          return@coroutineScope
+        }
+        remoteResult.onSuccess { indexed ->
+          val combined = app.gyrolet.mpvrx.domain.cloud.mergeCloudSearchResults(indexed, localMatches, trimmed, currentPath)
+          app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("search.sources", connectionId, currentPath,
+            "generation=$generation api=${indexed.size} cached=${localMatches.size} merged=${combined.size} normalized=${indexed.count { app.gyrolet.mpvrx.domain.network.NetworkPath.from(it.path).value != it.path }}")
+          val results = cloudMetadata.registerIndexedFiles(connectionId, combined)
+          if (generation != searchGeneration) {
+            observeJob?.cancel()
+            return@onSuccess
+          }
+          scheduleThumbnails(connection, results)
+          observeJob?.cancel()
+          cloudMetadata.observeVideos(connectionId, results).collect { enriched ->
+            if (generation == searchGeneration) {
+              _searchResults.value = enriched
+              app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("search.result", connectionId, currentPath, "generation=$generation count=${enriched.size}")
+            }
+          }
+        }.onFailure { error ->
+          val hasLocalIndex = cachedSubtree.isNotEmpty() || localMatches.isNotEmpty()
+          app.gyrolet.mpvrx.domain.cloud.CloudTrace.event("search.fallback", connectionId, currentPath,
+            "generation=$generation cached=${localMatches.size} subtree=${cachedSubtree.size} error=${error.javaClass.simpleName}")
+          if (localMatches.isEmpty() && generation == searchGeneration) {
+            _searchResults.value = emptyList()
+          }
+          if (generation == searchGeneration && app.gyrolet.mpvrx.domain.cloud.shouldReportCloudSearchFailure(error, hasLocalIndex)) {
+            _error.value = error.message
+          }
+        }
+      }
     }
   }
 

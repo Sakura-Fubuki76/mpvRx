@@ -66,7 +66,12 @@ class OpenListWebDavClient(
     return dav.listFiles(path)
   }
   override val supportsSearch: Boolean get() = supported() != false
-  override suspend fun searchFiles(path: String, query: String) = api.searchFiles(path, query)
+  override suspend fun searchFiles(path: String, query: String) =
+    if (supported() != false) {
+      api.searchFiles(path, query)
+    } else {
+      Result.failure(UnsupportedOperationException("Server search is unavailable"))
+    }
   override suspend fun getThumbnailBytes(path: String) = if (supported() != false) api.getThumbnailBytes(path) else Result.success(null)
   override suspend fun getFileSize(path: String): Result<Long> {
     if (supported() != false) {
