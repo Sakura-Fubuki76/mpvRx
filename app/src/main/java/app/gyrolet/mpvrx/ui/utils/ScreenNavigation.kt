@@ -55,8 +55,6 @@ import app.gyrolet.mpvrx.presentation.crash.UiDiagnostics
 import app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight
 import app.gyrolet.mpvrx.ui.browser.NavigationBarState
 import app.gyrolet.mpvrx.ui.player.BackAnimationStyle
-import app.gyrolet.mpvrx.ui.player.LocalInAppMusicSheet
-import app.gyrolet.mpvrx.ui.player.PlayerSheetTransitions
 import app.gyrolet.mpvrx.ui.preferences.ScrollableSettingsScreen
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.theme.LocalAppWallpaperActive
@@ -111,7 +109,6 @@ internal fun ScreenNavDisplay(
   val speed by preferences.animationSpeed.collectAsState()
   val reduceMotion = AppMotion.shouldReduceMotion()
   val layoutDirection = LocalLayoutDirection.current
-  val musicSheet = LocalInAppMusicSheet.current
   val direction = if (layoutDirection == LayoutDirection.Ltr) 1 else -1
   val density = LocalDensity.current
   val peekTravelPx = with(density) { PeekMaxTravel.roundToPx() }
@@ -191,11 +188,7 @@ internal fun ScreenNavDisplay(
         .clipToBounds()
         .background(backgroundColor)
         .onGloballyPositioned { hostBounds.rect = it.boundsInWindow() },
-    onBack = {
-      // Navigation entries remain composed behind the music sheet. If their dispatcher wins,
-      // collapse the overlay without popping a folder or leaving the selected music tab.
-      if (musicSheet?.isVisible == true) musicSheet.collapse() else onBack()
-    },
+    onBack = onBack,
     sizeTransform = null,
     transitionSpec = {
       // Opening a screen, or a back gesture that was cancelled: no gesture is being finished.
@@ -240,14 +233,8 @@ internal fun ScreenNavDisplay(
     predictivePopTransitionSpec = { edge ->
       // Predictive back: the pop has not been committed yet, so the destination is one below the top.
       val seeThrough = wallpaperNeedsFadeThrough && !opaqueToOpaque(backStack.lastIndex - 1)
-      // The music sheet owns this Back; it collapses without previewing the screen beneath.
-      val suppressed = musicSheet?.isVisible == true
-      backGesture.record(initialState.key, targetState.key, edge, seeThrough, suppressed)
-      if (suppressed) {
-        EnterTransition.None togetherWith ExitTransition.None
-      } else {
-        backTransition(edge, gesture = true, seeThrough, leavingOpaqueRoot = initialState.isOpaqueRoot)
-      }
+      backGesture.record(initialState.key, targetState.key, edge, seeThrough, suppressed = false)
+      backTransition(edge, gesture = true, seeThrough, leavingOpaqueRoot = initialState.isOpaqueRoot)
     },
     entryProvider = { route ->
       NavEntry(route, metadata = if (route == opaqueFrom) mapOf(OPAQUE_ROOT_KEY to true) else emptyMap()) {
@@ -296,19 +283,7 @@ internal fun ScreenNavDisplay(
             backGestureHeld ||
             enterExit.isRunning ||
             enterExit.currentState != enterExit.targetState
-        // A see-through entry lets the page beneath show through its transparent background for
-        // the whole transition, not only where the leaving page has moved away: the previous
-        // page flashes through it (worst on the first frame of a Back preview). Back every
-        // transitioning see-through entry with the wallpaper, for every back style; fading it
-        // out with the page keeps fade-through transitions unchanged.
-        val wallpaperBacking =
-          if (wallpaperSeeThrough && !entryOpaque && transitionInProgress) {
-            Modifier.drawBehind {
-              PlayerSheetTransitions.drawAppWallpaper(this, view, surfaceBackground, hostBounds.rect.topLeft)
-            }
-          } else {
-            Modifier
-          }
+        val wallpaperBacking = Modifier
         // An entering page is composed before NavDisplay applies its enter transform (offset /
         // alpha) to it, drawing one frame at identity over the page beneath (the entering page
         // flashing in on top). Hold still-entering pages transparent through that first frame;

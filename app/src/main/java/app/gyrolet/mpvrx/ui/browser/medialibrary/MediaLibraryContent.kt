@@ -143,16 +143,7 @@ fun MediaLibraryContent(forceAudio: Boolean = false) {
   val videoSortType by browserPreferences.videoSortType.collectAsState()
   val videoSortOrder by browserPreferences.videoSortOrder.collectAsState()
   val mediaLayoutMode by browserPreferences.mediaLayoutMode.collectAsState()
-  val includeAudioBrowser by browserPreferences.includeAudioBrowser.collectAsState()
-  val savedMediaType by browserPreferences.mediaLibraryType.collectAsState()
-  val mediaType =
-    if (forceAudio) {
-      MediaLibraryType.Audio
-    } else if (includeAudioBrowser) {
-      savedMediaType
-    } else {
-      MediaLibraryType.Video
-    }
+  val mediaType = MediaLibraryType.Video
   val musicCoverArtSize by browserPreferences.musicCoverArtSize.collectAsState()
   val sortedVideos =
     remember(videos, videoSortType, videoSortOrder) {
@@ -329,8 +320,8 @@ fun MediaLibraryContent(forceAudio: Boolean = false) {
     }
   }
 
-  LaunchedEffect(includeAudioBrowser, savedMediaType, forceAudio) {
-    if (!forceAudio && !includeAudioBrowser && savedMediaType != MediaLibraryType.Video) {
+  LaunchedEffect(Unit) {
+    if (browserPreferences.mediaLibraryType.get() != MediaLibraryType.Video) {
       browserPreferences.mediaLibraryType.set(MediaLibraryType.Video)
     }
   }
@@ -373,11 +364,7 @@ fun MediaLibraryContent(forceAudio: Boolean = false) {
           videoHeight = item.height,
         )
       }
-    val isAudio = mediaType == MediaLibraryType.Audio || video.isAudio
-    if (MediaUtils.shouldPlayInMiniPlayerOnly(isAudio)) {
-      MediaUtils.playInMiniPlayer(context, queueItems, index)
-      return
-    }
+    val isAudio = video.isAudio
 
     val launchToken =
       PreparedPlaybackLaunchStore.stage(
@@ -534,30 +521,6 @@ fun MediaLibraryContent(forceAudio: Boolean = false) {
               .fillMaxSize()
               .padding(padding),
         ) {
-          if (includeAudioBrowser && !forceAudio) {
-            SingleChoiceSegmentedButtonRow(
-              modifier =
-                Modifier
-                  .fillMaxWidth()
-                  .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-              MediaLibraryType.entries.forEachIndexed { index, type ->
-                SegmentedButton(
-                  selected = mediaType == type,
-                  onClick = {
-                    if (mediaType != type) {
-                      selectionManager.clear()
-                      browserPreferences.mediaLibraryType.set(type)
-                    }
-                  },
-                  shape = SegmentedButtonDefaults.itemShape(index, MediaLibraryType.entries.size),
-                  colors = themedSegmentedButtonColors(),
-                ) {
-                  Text(type.name)
-                }
-              }
-            }
-          }
 
           Box(modifier = Modifier.weight(1f)) {
             if (isSearching && filteredVideosWithInfo.isEmpty() && searchQuery.isNotBlank()) {

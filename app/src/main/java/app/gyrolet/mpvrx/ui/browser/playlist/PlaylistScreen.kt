@@ -169,7 +169,7 @@ object PlaylistScreen : BottomOverlayAwareScreen {
     val favoriteVideosLabel = stringResource(R.string.playlist_favorite_videos)
 
     var libraryType by rememberSaveable { mutableStateOf(MediaLibraryType.Video) }
-    val pagerState = rememberPagerState(initialPage = libraryType.ordinal) { MediaLibraryType.entries.size }
+    val pagerState = rememberPagerState(initialPage = 0) { 1 }
     val navigateTab = rememberTabNavigation(pagerState)
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -361,33 +361,13 @@ object PlaylistScreen : BottomOverlayAwareScreen {
                 }
             },
       ) {
-        SingleChoiceSegmentedButtonRow(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        ) {
-          MediaLibraryType.entries.forEachIndexed { index, type ->
-            SegmentedButton(
-              selected = libraryType == type,
-              onClick = {
-                if (libraryType != type) {
-                  selectionManager.clear()
-                  libraryType = type
-                }
-              },
-              shape = SegmentedButtonDefaults.itemShape(index, MediaLibraryType.entries.size),
-              colors = themedSegmentedButtonColors(),
-            ) {
-              Text(stringResource(if (type == MediaLibraryType.Audio) R.string.ui_audio_tab else R.string.ui_videos))
-            }
-          }
-        }
-
         NavigationPager(
           state = pagerState,
           modifier = Modifier.fillMaxWidth().weight(1f),
           allowNestedSwipes = true,
-          userScrollEnabled = !selectionManager.isInSelectionMode,
+          userScrollEnabled = false,
         ) { page ->
-          val pageType = MediaLibraryType.entries.getOrNull(page) ?: MediaLibraryType.Video
+          val pageType = MediaLibraryType.Video
           val allForType = playlistsByType.getValue(pageType)
           val visibleForType = visiblePlaylistsByType.getValue(pageType)
           when {

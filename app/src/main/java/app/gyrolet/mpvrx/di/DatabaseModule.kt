@@ -1309,40 +1309,4 @@ val DatabaseModule =
         client = get(),
       )
     }
-
-    single {
-      get<MpvRxDatabase>().navidromeServerDao()
-    }
-
-    single {
-      app.gyrolet.mpvrx.data.navidrome.NavidromeClient(
-        httpClient = get(),
-        json = get(),
-      )
-    }
-
-    single {
-      app.gyrolet.mpvrx.repository.NavidromeRepository(
-        dao = get(),
-        client = get(),
-      )
-    }
-
-    single {
-      get<MpvRxDatabase>().audiobookshelfServerDao()
-    }
-
-    single {
-      app.gyrolet.mpvrx.data.audiobookshelf.AudiobookshelfClient(
-        httpClient = get(),
-        json = get(),
-      )
-    }
-
-    single {
-      app.gyrolet.mpvrx.repository.AudiobookshelfRepository(
-        dao = get(),
-        client = get(),
-      )
-    }
   }

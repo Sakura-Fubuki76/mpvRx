@@ -93,7 +93,6 @@ import app.gyrolet.mpvrx.ui.icons.Icon
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.liquidglass.LocalPlayerGlassSurfaceActive
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
-import app.gyrolet.mpvrx.ui.player.controls.components.MiniAudioVisualizer
 import app.gyrolet.mpvrx.ui.theme.AppConnectedShapeTokens
 import app.gyrolet.mpvrx.ui.theme.ConnectedLayout
 import app.gyrolet.mpvrx.ui.theme.connectedShape
@@ -928,10 +927,11 @@ fun PlaylistTrackListItem(
               modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
               contentAlignment = Alignment.Center,
             ) {
-              MiniAudioVisualizer(
-                isPlaying = isPlaybackActive,
-                color = accentColor,
-                modifier = Modifier.size(width = 16.dp, height = 14.dp),
+              Icon(
+                imageVector = if (isPlaybackActive) Icons.RoundedFilled.PlayArrow else Icons.RoundedFilled.Pause,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(16.dp),
               )
             }
           }
@@ -1157,10 +1157,11 @@ fun PlaylistTrackGridItem(
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
               ) {
-                MiniAudioVisualizer(
-                  isPlaying = isPlaybackActive,
-                  color = accentColor,
-                  modifier = Modifier.size(width = 14.dp, height = 12.dp),
+                Icon(
+                  imageVector = if (isPlaybackActive) Icons.RoundedFilled.PlayArrow else Icons.RoundedFilled.Pause,
+                  contentDescription = null,
+                  tint = accentColor,
+                  modifier = Modifier.size(14.dp),
                 )
               }
             }

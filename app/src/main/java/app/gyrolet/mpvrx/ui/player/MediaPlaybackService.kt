@@ -55,7 +55,6 @@ import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media.session.MediaButtonReceiver
 import androidx.media.utils.MediaConstants.SESSION_EXTRAS_KEY_SLOT_RESERVATION_SKIP_TO_PREV
 import app.gyrolet.mpvrx.R
-import app.gyrolet.mpvrx.data.lyrics.LyricsTranslationService
 import app.gyrolet.mpvrx.database.entities.PlaybackStateEntity
 import app.gyrolet.mpvrx.database.repository.PlaylistRepository
 import app.gyrolet.mpvrx.domain.playbackstate.repository.PlaybackStateRepository
@@ -72,10 +71,8 @@ import app.gyrolet.mpvrx.preferences.NotificationButtonProfile
 import app.gyrolet.mpvrx.preferences.PlayerPreferences
 import app.gyrolet.mpvrx.preferences.SubtitlesPreferences
 import app.gyrolet.mpvrx.preferences.notificationSeekStep
-import app.gyrolet.mpvrx.repository.lyrics.LyricsRepository
 import app.gyrolet.mpvrx.ui.components.AppToast
 import app.gyrolet.mpvrx.ui.icons.Icons
-import app.gyrolet.mpvrx.ui.player.floating.FloatingLyricsController
 import app.gyrolet.mpvrx.ui.player.floating.PopupPlayerWindow
 import app.gyrolet.mpvrx.ui.player.floating.popupVideo
 import app.gyrolet.mpvrx.utils.history.RecentlyPlayedOps
@@ -456,9 +453,6 @@ class MediaPlaybackService :
   private val playlistRepository: PlaylistRepository by inject()
   private val torrentStreamingEngine: TorrentStreamingEngine by inject()
   private val subtitlesPreferences: SubtitlesPreferences by inject()
-  private val lyricsRepository: LyricsRepository by inject()
-  private val lyricsTranslationService: LyricsTranslationService by inject()
-  private var floatingLyrics: FloatingLyricsController? = null
   private val notificationFallbackArtwork by lazy {
     Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).also { bitmap ->
       val canvas = Canvas(bitmap)
@@ -563,12 +557,6 @@ class MediaPlaybackService :
   // Detached during an mpv shutdown; kept to attach again when the instance is re-armed.
   private var sessionCallback: MediaSessionCompat.Callback? = null
   private var usesAudioBackgroundPlayback = false
-    set(value) {
-      if (field != value) {
-        field = value
-        floatingLyrics?.onPlaybackKindChanged()
-      }
-    }
   private var externalDisplayWakeLock: PowerManager.WakeLock? = null
   private var playbackWakeLock: PowerManager.WakeLock? = null
   private val audioManager by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
@@ -752,76 +740,6 @@ class MediaPlaybackService :
   private fun startPlaybackObservers() {
     if (playbackObserversStarted) return
     playbackObserversStarted = true
-    serviceScope.launch {
-      audioPreferences.floatingLyricsEnabled.changes().distinctUntilChanged().collect { wanted ->
-        if (!wanted ||
-          app.gyrolet.mpvrx.utils.device.DeviceFormFactor
-            .isTelevision(this@MediaPlaybackService)
-        ) {
-          stopFloatingLyrics()
-          return@collect
-        }
-        if (floatingLyrics != null) return@collect
-        val controller =
-          FloatingLyricsController(
-            context = this@MediaPlaybackService,
-            preferences = audioPreferences,
-            playerPreferences = playerPreferences,
-            lyricsRepository = lyricsRepository,
-            translations = lyricsTranslationService,
-            thumbnails = thumbnailRepository,
-            scope = serviceScope,
-            isAudio = { resolveNotificationIsAudio(it, usesAudioBackgroundPlayback) },
-            openPlayer = {
-              if (!mpvAccessReleased) {
-                try {
-                  buildContentIntent().send()
-                } catch (error: PendingIntent.CanceledException) {
-                  Log.e(TAG, "Could not open the player from floating lyrics", error)
-                  AppToast
-                    .makeText(
-                      this@MediaPlaybackService,
-                      R.string.floating_lyrics_unavailable,
-                      AppToast.LENGTH_LONG,
-                    ).show()
-                }
-              }
-            },
-            togglePlay = {
-              if (!mpvAccessReleased && ::mediaSession.isInitialized) {
-                if (PlaybackSession.state.value.paused) {
-                  mediaSession.controller.transportControls.play()
-                } else {
-                  mediaSession.controller.transportControls.pause()
-                }
-              }
-            },
-            previous = {
-              if (!mpvAccessReleased &&
-                ::mediaSession.isInitialized
-              ) {
-                mediaSession.controller.transportControls.skipToPrevious()
-              }
-            },
-            next = {
-              if (!mpvAccessReleased &&
-                ::mediaSession.isInitialized
-              ) {
-                mediaSession.controller.transportControls.skipToNext()
-              }
-            },
-            seek = {
-              if (!mpvAccessReleased &&
-                ::mediaSession.isInitialized
-              ) {
-                mediaSession.controller.transportControls.seekTo(it)
-              }
-            },
-          )
-        floatingLyrics = controller
-        controller.start()
-      }
-    }
 
     ContextCompat.registerReceiver(
       this,
@@ -937,16 +855,6 @@ class MediaPlaybackService :
     }
 
     serviceScope.launch {
-      AudiobookPlayback.chapters
-        .map { it.size }
-        .distinctUntilChanged()
-        .collect { count ->
-          audiobookChapterCount = count
-          updateMediaSessionPlaybackState()
-        }
-    }
-
-    serviceScope.launch {
       observeSideButtonFavorite().collect { favorite ->
         favoriteMedia = favorite
         updateMediaSessionPlaybackState()
@@ -982,8 +890,6 @@ class MediaPlaybackService :
         val artworkCleared = replaceOwnedThumbnail(null)
         updateMediaSessionMetadata()
         if (artworkCleared) updateNotification()
-        MediaPlayerWidget.clearArtworkCache()
-        MediaPlayerWidget.requestUpdate(this@MediaPlaybackService)
         PlaybackSession.queue.value.currentItem
           ?.let(::loadSessionArtwork)
       }
@@ -1836,7 +1742,6 @@ class MediaPlaybackService :
 
   private fun refreshTransportControls() {
     updateMediaSessionPlaybackState()
-    MediaPlayerWidget.requestUpdate(this)
   }
 
   private fun setMediaPlayback(shouldPlay: Boolean? = null) {
@@ -1963,9 +1868,7 @@ class MediaPlaybackService :
   private fun seekFromNotification(offsetSeconds: Int) {
     val item = PlaybackSession.queue.value.currentItem
     if (!canHandleTransportAction() || !hasSessionMedia() || item == null) return
-    if (item.audiobook != null) {
-      AudiobookPlayback.seekBy(offsetSeconds)
-    } else if (offsetSeconds > 0 &&
+    if (offsetSeconds > 0 &&
       mediaDurationSeconds > 0.0 &&
       currentPositionSeconds + offsetSeconds >= mediaDurationSeconds
     ) {
@@ -1979,12 +1882,8 @@ class MediaPlaybackService :
   private fun stepChapterFromNotification(direction: Int) {
     val item = PlaybackSession.queue.value.currentItem
     if (!canHandleTransportAction() || !hasSessionMedia() || item == null) return
-    if (item.audiobook != null) {
-      AudiobookPlayback.stepChapter(direction)
-    } else {
-      // mpv returns to the start of the current chapter first, unless it has only just begun.
-      PlaybackSession.command("add", "chapter", direction.toString())
-    }
+    // mpv returns to the start of the current chapter first, unless it has only just begun.
+    PlaybackSession.command("add", "chapter", direction.toString())
   }
 
   private fun cycleNotificationSpeed() {
@@ -1997,8 +1896,7 @@ class MediaPlaybackService :
       return
     }
     val speed = nextNotificationSpeed(playbackSpeed)
-    // An audiobook keeps its own speed, exactly as when it is changed in the player.
-    if (item.audiobook != null) AudiobookPlayback.setSpeed(speed) else PlaybackSession.setPropertyFloat("speed", speed)
+    PlaybackSession.setPropertyFloat("speed", speed)
   }
 
   private fun stopPlaybackAndService(
@@ -2076,7 +1974,6 @@ class MediaPlaybackService :
     }
     handledEofGeneration = expectedGeneration
     if (PlaybackSession.handleSleepTimerEndOfSong(expectedGeneration)) return
-    if (AudiobookPlayback.handleEndOfFile()) return
     val queueState = PlaybackSession.queue.value
     val autoplay =
       queueState.currentItem?.audiobook != null ||
@@ -2513,10 +2410,6 @@ class MediaPlaybackService :
       putExtra("internal_launch", true)
       putExtra("is_audio", isAudio)
       putExtra("media_library_audio", isAudio)
-      currentItem?.audiobook?.let { book ->
-        putExtra(AudiobookPlayback.EXTRA_BOOK_ID, book.bookId)
-        putExtra(AudiobookPlayback.EXTRA_TRACK_ID, book.trackId)
-      }
       flags =
         Intent.FLAG_ACTIVITY_SINGLE_TOP or
         Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -3235,7 +3128,6 @@ class MediaPlaybackService :
    */
   private fun releaseMpvAccessBeforeShutdown() {
     if (mpvAccessReleased) return
-    stopFloatingLyrics()
     hidePopupPlayer()
     mpvAccessReleased = true
     updatePlaybackWakeLock()
@@ -3255,11 +3147,6 @@ class MediaPlaybackService :
         Log.e(TAG, "Error disabling MediaSession callbacks", error)
       }
     }
-  }
-
-  private fun stopFloatingLyrics() {
-    floatingLyrics?.stop()
-    floatingLyrics = null
   }
 
   /**

@@ -86,7 +86,6 @@ internal fun WallpaperHomePreviewDialog(
 ) {
   val appearancePreferences = koinInject<AppearancePreferences>()
   val browserPreferences = koinInject<BrowserPreferences>()
-  val showMusicTab by appearancePreferences.showMusicTab.collectAsState()
   val showProfileTab by appearancePreferences.showProfileTab.collectAsState()
   val showNetworkTab by appearancePreferences.showNetworkTab.collectAsState()
   val showJellyfinTab by appearancePreferences.showJellyfinTab.collectAsState()
@@ -96,9 +95,8 @@ internal fun WallpaperHomePreviewDialog(
 
   // Same tab order as MainScreen; the pill only shows with 2+ tabs.
   val navigationTabs =
-    remember(showCloudTab, showMusicTab, showProfileTab, showNetworkTab, showJellyfinTab) {
+    remember(showCloudTab, showProfileTab, showNetworkTab, showJellyfinTab) {
       mainNavigationTabs(
-        showMusic = showMusicTab,
         showCloud = showCloudTab,
         showProfile = showProfileTab,
         showNetwork = showNetworkTab,

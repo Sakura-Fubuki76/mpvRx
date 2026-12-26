@@ -82,7 +82,6 @@ internal val LocalPlayerLiquidGlassActive = staticCompositionLocalOf<Boolean?> {
 
 internal enum class LiquidGlassPlayerKind {
   Video,
-  Audio,
 }
 
 /** Which player hosts this subtree; null outside players, where only the master toggle decides. */
@@ -93,11 +92,9 @@ internal fun liquidGlassMasterAndKindEnabled(kind: LiquidGlassPlayerKind?): Bool
   val preferences = koinInject<AppearancePreferences>()
   val enabled by preferences.liquidGlassEnabled.collectAsState()
   val inVideoPlayer by preferences.liquidGlassInVideoPlayer.collectAsState()
-  val inAudioPlayer by preferences.liquidGlassInAudioPlayer.collectAsState()
   val kindEnabled =
     when (kind) {
       LiquidGlassPlayerKind.Video -> inVideoPlayer
-      LiquidGlassPlayerKind.Audio -> inAudioPlayer
       null -> true
     }
   return enabled && kindEnabled

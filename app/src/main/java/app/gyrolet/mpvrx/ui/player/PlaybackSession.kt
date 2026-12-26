@@ -37,7 +37,6 @@ import app.gyrolet.mpvrx.presentation.crash.AppLogging
 import app.gyrolet.mpvrx.ui.components.AppToast
 import app.gyrolet.mpvrx.ui.player.ytdlp.YtdlpCookies
 import app.gyrolet.mpvrx.utils.logging.Log
-import app.gyrolet.mpvrx.utils.media.CueSheet
 import app.gyrolet.mpvrx.utils.media.HttpUtils
 import app.gyrolet.mpvrx.utils.media.VideoCodecSupportInspector
 import `is`.xyz.mpv.MPVLib
@@ -1631,9 +1630,7 @@ object PlaybackSession : MPVLib.EventObserver {
   private fun stopLocked(clearQueue: Boolean) {
     clearSleepTimerLocked()
     clearSessionBatteryMeasurementLocked()
-    AudiobookPlayback.capture()
     loadedPlaybackItem = null
-    AudiobookPlayback.clearTimer()
     val previousPhase = _state.value.phase
     if (previousPhase == PlaybackPhase.STOPPING) {
       pendingStopClearQueue = pendingStopClearQueue || clearQueue
@@ -1807,10 +1804,8 @@ object PlaybackSession : MPVLib.EventObserver {
     clearSessionBatteryMeasurementLocked()
     resetStatisticsState()
     val nextGeneration = _state.value.generation + 1L
-    if (!nativeShutdown) AudiobookPlayback.capture()
     loadedPlaybackItem = null
     speedBeforeAudiobook = null
-    AudiobookPlayback.clearTimer()
     updateState {
       if (nativeShutdown) {
         it.copy(
@@ -2144,19 +2139,7 @@ object PlaybackSession : MPVLib.EventObserver {
   ): Long {
     val preparationStartedAt = android.os.SystemClock.elapsedRealtime()
     PlaybackPerformanceTrace.mark("MEDIA_PREPARATION_START")
-    // User-initiated audio opens pass resumeAudioPosition: the audio resume setting decides
-    // whether to start from the saved position. Automatic advances leave it off and start at 0.
-    // An explicit history/FAB resume also passes forceResumeAudioPosition, which overrides the
-    // setting's kind gate for this one launched item (#1204).
-    val effectiveInitialPosition =
-      initialPositionSeconds
-        ?: if (resumeAudioPosition) {
-          runCatching {
-            AudioResumePolicy.savedSongPositionSecondsBlocking(item, forceResumeAudioPosition)
-          }.getOrNull()
-        } else {
-          null
-        }
+    val effectiveInitialPosition = initialPositionSeconds
     val resolved =
       try {
         resolvePlayableUri(item)
@@ -2166,7 +2149,6 @@ object PlaybackSession : MPVLib.EventObserver {
           "durationMs=${android.os.SystemClock.elapsedRealtime() - preparationStartedAt}",
         )
       }
-    val cueSheet = cueSheetFor(item)
     return try {
       var previous: NetworkStreamRegistration? = null
       var previousAuxiliary = emptyList<NetworkStreamRegistration>()
@@ -2181,7 +2163,6 @@ object PlaybackSession : MPVLib.EventObserver {
               initialPositionSeconds = effectiveInitialPosition,
               flattenEditions = flattenEditions,
               startWhenLoaded = startWhenLoaded,
-              cueSheet = cueSheet,
             )
           if (generation >= 0L) {
             previous = activeNetworkStream
@@ -2218,7 +2199,6 @@ object PlaybackSession : MPVLib.EventObserver {
     initialPositionSeconds: Double? = null,
     flattenEditions: Boolean = false,
     startWhenLoaded: Boolean = false,
-    cueSheet: File? = null,
   ): Long {
     val smbPath =
       item?.networkSource?.let { source ->
@@ -2244,11 +2224,9 @@ object PlaybackSession : MPVLib.EventObserver {
     return withCore(default = -1L) {
       if (_state.value.phase == PlaybackPhase.STOPPING) return@withCore -1L
       applyStreamingOptionsLocked(playableUri)
-      AudiobookPlayback.capture()
       val resolvedItem = item ?: PlaybackItem.fromUri(playableUri)
       loadedPlaybackItem = null
-      if (resolvedItem.audiobook != null) AudiobookPlayback.ensureStarted()
-      if (resolvedItem.audiobook == null && speedBeforeAudiobook != null) {
+      if (speedBeforeAudiobook != null) {
         if (!MpvConfigOverridePolicy.isOwnedByMpvConf(
             "speed",
           )
@@ -2401,7 +2379,6 @@ object PlaybackSession : MPVLib.EventObserver {
             },
           )
           initialPosition?.let { add("start=$it") }
-          cueSheet?.path?.let { add("chapters-file=%${it.toByteArray().size}%$it") }
           // Keep ordinary files on mpv's fast path. Only files with no indexed duration need
           // bounded stream probing; loadfile scopes these options to the current file.
           if (shouldProbeMissingDuration(resolvedItem, playableUri)) {
@@ -3022,28 +2999,6 @@ object PlaybackSession : MPVLib.EventObserver {
     return readProperty(property) { MPVLib.getPropertyBoolean(property) }
   }
 
-  internal fun audiobookProgress(reachedEnd: Boolean = false): AudiobookProgress? =
-    withCore(null) {
-      val book = loadedPlaybackItem?.audiobook ?: return@withCore null
-      val current = _state.value
-      if (loadedGeneration != current.generation || current.phase == PlaybackPhase.STOPPING) return@withCore null
-      if (!reachedEnd && current.phase !in setOf(PlaybackPhase.READY, PlaybackPhase.BACKGROUND)) return@withCore null
-      if (reachedEnd) loadedAudiobookEnded = true
-      val position =
-        if (reachedEnd) {
-          loadedAudiobookDurationMs
-        } else {
-          val seconds = MPVLib.getPropertyDouble("time-pos")?.takeIf { it.isFinite() } ?: return@withCore null
-          (seconds * 1000).toLong().coerceAtLeast(0)
-        }
-      AudiobookProgress(
-        book,
-        position,
-        loadedAudiobookEnded || MPVLib.getPropertyBoolean("eof-reached") == true,
-        android.os.SystemClock.elapsedRealtimeNanos(),
-      )
-    }
-
   internal fun bookmarkSnapshot(): Pair<PlaybackItem, Long>? =
     withReadyCore(null) {
       val state = _state.value
@@ -3229,7 +3184,6 @@ object PlaybackSession : MPVLib.EventObserver {
     value: Boolean,
     replayAtEof: Boolean,
   ) {
-    AudiobookPlayback.onPauseRequested(value)
     if (!value) restorePausedSurfacePositionLocked()
     if (!value && replayAtEof && _state.value.phase != PlaybackPhase.LOADING) prepareResumeFromEofLocked()
     desiredPaused = value
@@ -3857,8 +3811,6 @@ object PlaybackSession : MPVLib.EventObserver {
             loadedPlaybackItem = current.currentItem
             loadedAudiobookEnded = false
             loadedAudiobookDurationMs = ((MPVLib.getPropertyDouble("duration") ?: 0.0) * 1000).toLong().coerceAtLeast(0)
-            current.currentItem?.let { AudiobookPlayback.onFileLoaded(it, current.generation) }
-            loadNetworkCueSheetLocked(current.currentItem, current.generation)
             val restoringPosition = pendingPositionRestoreGeneration == current.generation
             val appliedPaused = restoringPosition || desiredPaused
             // Popup skips already have a presentation surface. Release the load mute before
@@ -3982,7 +3934,6 @@ object PlaybackSession : MPVLib.EventObserver {
               return@withLock true
             }
             if (current.activeGeneration == current.generation) {
-              if (reason == EndFileReason.EOF) AudiobookPlayback.capture(reachedEnd = true)
               if (reason == EndFileReason.REDIRECT && loadedGeneration != current.generation) {
                 // Redirects emit END_FILE before mpv starts the resolved target. Preserve LOADING;
                 // the following START_FILE belongs to the same app-level generation.
@@ -4653,64 +4604,6 @@ object PlaybackSession : MPVLib.EventObserver {
     val scheme = substringBefore("://", missingDelimiterValue = "").lowercase()
     if (scheme.isEmpty()) return false
     return scheme in STREAMING_OPTION_SCHEMES
-  }
-
-  private fun cueSheetFor(item: PlaybackItem): File? {
-    if (item.audiobook != null || item.networkSource != null || !item.isDefinitelyAudioOnly()) return null
-    val context = applicationContext ?: return null
-    return runCatching {
-      val path = item.originalUri.takeIf { it.startsWith('/') } ?: Uri.parse(item.originalUri).resolveLocalPath(context)
-      path?.let(CueSheet::forAudioFile)
-    }.getOrNull()
-  }
-
-  private fun loadNetworkCueSheetLocked(
-    item: PlaybackItem?,
-    generation: Long,
-  ) {
-    networkCueJob?.cancel()
-    if (networkCueApplied) {
-      networkCueApplied = false
-      publishChapterCount(MPVLib.getPropertyInt("chapters") ?: 0, generation)
-    }
-    if (item == null || item.audiobook != null || !item.isDefinitelyAudioOnly()) return
-    val source =
-      item.networkSource
-        ?: NetworkPlaybackUri.parse(item.originalUri)?.let { NetworkPlaybackSource(it.connectionId, it.path.value) }
-        ?: return
-    networkCueJob =
-      networkCueScope.launch {
-        val tracks =
-          try {
-            CueSheet.tracksForNetworkFile(
-              org.koin.java.KoinJavaComponent
-                .get(app.gyrolet.mpvrx.repository.NetworkRepository::class.java),
-              source.connectionId,
-              source.relativePath,
-            )
-          } catch (cancelled: CancellationException) {
-            throw cancelled
-          } catch (error: Exception) {
-            Log.w(TAG, "Could not read a cue sheet for the network song", error)
-            emptyList()
-          }
-        if (tracks.isEmpty()) return@launch
-        val chapters =
-          tracks.map { track ->
-            MPVNode.MapNode(
-              mapOf(
-                "title" to MPVNode.StringNode(track.title),
-                "time" to MPVNode.DoubleNode(track.startSeconds),
-              ),
-            )
-          }
-        withCore(Unit) {
-          if (_state.value.generation != generation || loadedGeneration != generation) return@withCore
-          MPVLib.setPropertyNode("chapter-list", MPVNode.ArrayNode(chapters.toTypedArray()))
-          networkCueApplied = true
-          publishChapterCount(tracks.size, generation)
-        }
-      }
   }
 
   private fun publishChapterCount(

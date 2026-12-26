@@ -721,10 +721,6 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                       scope.launch {
                         try {
                           thumbnailRepository.setThumbnailGenerator(selected)
-                          app.gyrolet.mpvrx.ui.player.MediaPlayerWidget
-                            .clearArtworkCache()
-                          app.gyrolet.mpvrx.ui.player.MediaPlayerWidget
-                            .requestUpdate(context)
                           progressToast.update(thumbnailCacheClearedMessage, AppToastType.Success)
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                           progressToast.cancel()
@@ -911,13 +907,12 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
           }
 
           item {
-            val showMusicTab by preferences.showMusicTab.collectAsState()
             val showProfileTab by preferences.showProfileTab.collectAsState()
             val showCloudTab by preferences.showCloudTab.collectAsState()
             val showNetworkTab by preferences.showNetworkTab.collectAsState()
             val showJellyfinTab by preferences.showJellyfinTab.collectAsState()
             val savedOrder by preferences.bottomNavigationOrder.collectAsState()
-            val names = listOf("HOME", "CLOUD", "MUSIC", "NETWORK", "JELLYFIN", "PROFILE")
+            val names = listOf("HOME", "CLOUD", "NETWORK", "JELLYFIN", "PROFILE")
             val ordered = (savedOrder.filter { it in names } + names).distinct()
             val tabItems =
               ordered.map { id ->
@@ -938,14 +933,6 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                       stringResource(R.string.cloud_add_server_summary),
                       showCloudTab,
                       titleRes = R.string.cloud_library_mode,
-                    )
-                  "MUSIC" ->
-                    ReorderableTabItem(
-                      id,
-                      stringResource(R.string.pref_nav_music_title),
-                      stringResource(R.string.pref_nav_music_summary),
-                      showMusicTab,
-                      titleRes = R.string.pref_nav_music_title,
                     )
                   "NETWORK" ->
                     ReorderableTabItem(
@@ -980,7 +967,6 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                   onEnabledChange = { id, enabled ->
                     when (id) {
                       "CLOUD" -> preferences.showCloudTab.set(enabled)
-                      "MUSIC" -> preferences.showMusicTab.set(enabled)
                       "NETWORK" -> preferences.showNetworkTab.set(enabled)
                       "JELLYFIN" -> preferences.showJellyfinTab.set(enabled)
                       "PROFILE" -> preferences.showProfileTab.set(enabled)
@@ -1091,23 +1077,7 @@ object AppearancePreferencesScreen : ScrollableSettingsScreen {
                     )
                   },
                   groupIndex = 4,
-                  groupSize = 6,
-                )
-                val connectedMiniPlayerNavigation by preferences.connectedMiniPlayerNavigation.collectAsState()
-                SwitchPreference(
-                  modifier = Modifier.settingsSearchTarget(R.string.connected_mini_player_navigation_title),
-                  value = connectedMiniPlayerNavigation && !legacyNavigationBar,
-                  onValueChange = preferences.connectedMiniPlayerNavigation::set,
-                  enabled = !legacyNavigationBar,
-                  title = { Text(stringResource(R.string.connected_mini_player_navigation_title)) },
-                  summary = {
-                    Text(
-                      stringResource(R.string.connected_mini_player_navigation_summary),
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                  },
-                  groupIndex = 5,
-                  groupSize = 6,
+                  groupSize = 5,
                 )
               }
             }

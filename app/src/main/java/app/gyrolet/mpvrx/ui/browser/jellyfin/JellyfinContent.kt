@@ -122,10 +122,8 @@ import app.gyrolet.mpvrx.ui.browser.components.ExpressiveScrollBar
 import app.gyrolet.mpvrx.ui.browser.components.browserHeaderColor
 import app.gyrolet.mpvrx.ui.browser.components.fastScrollGlyph
 import app.gyrolet.mpvrx.ui.browser.dialogs.JellyfinSortDialog
-import app.gyrolet.mpvrx.ui.browser.dialogs.MusicSortDialog
 import app.gyrolet.mpvrx.ui.browser.fab.FabPlacement
 import app.gyrolet.mpvrx.ui.browser.fab.FabScrollHelper
-import app.gyrolet.mpvrx.ui.browser.music.MusicSortField
 import app.gyrolet.mpvrx.ui.browser.selection.rememberSelectionManager
 import app.gyrolet.mpvrx.ui.browser.states.EmptyState
 import app.gyrolet.mpvrx.ui.components.InlineSearchBar
@@ -160,11 +158,7 @@ fun JellyfinContent(
   var musicTabsFocused by remember { mutableStateOf(false) }
   val backstack = LocalBackStack.current
   val browserPreferences = koinInject<BrowserPreferences>()
-  val mediaServerPreferences = koinInject<MediaServerPreferences>()
   val appearancePreferences = koinInject<AppearancePreferences>()
-  val currentMusicSource by mediaServerPreferences.musicSourceProvider.collectAsState()
-  val navidromeRepository = koinInject<app.gyrolet.mpvrx.repository.NavidromeRepository>()
-  val navidromeServers by navidromeRepository.allServers.collectAsState(initial = emptyList())
   val layoutMode by browserPreferences.jellyfinLayoutMode.collectAsState()
   val showQuickPlayFab by appearancePreferences.showQuickPlayFab.collectAsState()
   val quickPlayFabDirect by appearancePreferences.quickPlayFabDirect.collectAsState()
@@ -853,38 +847,8 @@ fun JellyfinContent(
 
             // Level / Search View: Inside a Library / Folder / Season / Search results
             else -> {
-              val openLib = uiState.openLibrary ?: if (isMusicOnlyMode) viewModel.getMusicLibraryView() else null
-              if ((isMusicOnlyMode || openLib?.isMusic == true) &&
-                uiState.searchQuery.isBlank() &&
-                uiState.activeServer != null
-              ) {
-                JellyfinMusicView(
-                  uiState = uiState,
-                  server = uiState.activeServer!!,
-                  pagerState = musicPagerState,
-                  visibleTabs = musicTabs,
-                  onTabSelected = viewModel::setMusicTab,
-                  onItemClick = { item ->
-                    if (selectionManager.isInSelectionMode) {
-                      selectionManager.toggleFromUser(item)
-                    } else if (item.type == "MusicArtist" ||
-                      item.type == "Artist" ||
-                      item.type == "AlbumArtist" ||
-                      item.type == "MusicAlbum" ||
-                      item.type == "Album" ||
-                      item.type == "Playlist"
-                    ) {
-                      viewModel.openDetail(item)
-                    } else if (item.isFolder || item.type == "CollectionFolder") {
-                      viewModel.navigateToItem(item)
-                    } else {
-                      viewModel.playItem(context, item)
-                    }
-                  },
-                  onItemLongClick = { selectionManager.handleLongClick(it) },
-                  navigationBarHeight = navigationBarHeight,
-                  modifier = Modifier.padding(top = topBarHeight),
-                )
+              if (false) {
+                Unit
               } else {
                 val items = uiState.currentItems
                 val allEpisodes = items.isNotEmpty() && items.all { it.type == "Episode" }
@@ -1291,15 +1255,7 @@ fun JellyfinContent(
           onSettingsClick = {
             backstack.navigateTo(app.gyrolet.mpvrx.ui.preferences.PreferencesScreen)
           },
-          titleTrailing =
-            if (isMusicOnlyMode) {
-              {
-                app.gyrolet.mpvrx.ui.browser.music
-                  .MusicSourceDropdown()
-              }
-            } else {
-              null
-            },
+          titleTrailing = null,
           postSearchActions = {
             if (!selectionManager.isInSelectionMode && !isMusicOnlyMode) {
               IconButton(
@@ -1673,81 +1629,27 @@ fun JellyfinContent(
     )
   }
 
-  if (isMusicMode) {
-    val availableFields =
-      remember(uiState.musicActiveTab) {
-        when (uiState.musicActiveTab) {
-          JellyfinMusicTab.TRACKS ->
-            listOf(
-              MusicSortField.TITLE,
-              MusicSortField.ARTIST,
-              MusicSortField.ALBUM,
-              MusicSortField.DURATION,
-              MusicSortField.YEAR,
-            )
-          JellyfinMusicTab.ALBUMS ->
-            listOf(
-              MusicSortField.TITLE,
-              MusicSortField.ARTIST,
-              MusicSortField.YEAR,
-              MusicSortField.TRACK_COUNT,
-              MusicSortField.DURATION,
-            )
-          JellyfinMusicTab.ARTISTS ->
-            listOf(
-              MusicSortField.ARTIST,
-              MusicSortField.TRACK_COUNT,
-            )
-          JellyfinMusicTab.PLAYLISTS ->
-            listOf(
-              MusicSortField.TITLE,
-              MusicSortField.TRACK_COUNT,
-              MusicSortField.DURATION,
-            )
-          else -> emptyList()
-        }
-      }
-
-    MusicSortDialog(
-      isOpen = isSortDialogOpen,
-      onDismiss = { isSortDialogOpen = false },
-      sortField = uiState.musicSortField,
-      sortOrder = uiState.musicSortOrder,
-      viewMode = uiState.musicViewMode,
-      onSortFieldChange = { viewModel.setMusicSortField(it) },
-      onSortOrderChange = { viewModel.setMusicSortOrder(it) },
-      onViewModeChange = { viewModel.setMusicViewMode(it) },
-      availableFields = availableFields,
-      trackCountLabel =
-        if (uiState.musicActiveTab == JellyfinMusicTab.ARTISTS) {
-          stringResource(R.string.ui_albums)
-        } else {
-          MusicSortField.TRACK_COUNT.displayName
-        },
-    )
-  } else {
-    // Standard Material 3 Sort Dialog (matches Home and Network Browser)
-    JellyfinSortDialog(
-      isOpen = isSortDialogOpen,
-      onDismiss = { isSortDialogOpen = false },
-      sortBy = uiState.sortBy,
-      onSortByChange = { newSort ->
-        viewModel.setSort(newSort, uiState.sortOrder)
-      },
-      sortOrder = uiState.sortOrder,
-      onSortOrderChange = { newOrder ->
-        viewModel.setSort(uiState.sortBy, newOrder)
-      },
-      isUnplayedOnly = uiState.isUnplayedOnly,
-      onUnplayedOnlyChange = {
-        viewModel.toggleUnplayedOnly()
-      },
-      layoutMode = layoutMode,
-      onLayoutModeChange = { newMode ->
-        browserPreferences.jellyfinLayoutMode.set(newMode)
-      },
-    )
-  }
+  // Standard Material 3 Sort Dialog (matches Home and Network Browser)
+  JellyfinSortDialog(
+    isOpen = isSortDialogOpen,
+    onDismiss = { isSortDialogOpen = false },
+    sortBy = uiState.sortBy,
+    onSortByChange = { newSort ->
+      viewModel.setSort(newSort, uiState.sortOrder)
+    },
+    sortOrder = uiState.sortOrder,
+    onSortOrderChange = { newOrder ->
+      viewModel.setSort(uiState.sortBy, newOrder)
+    },
+    isUnplayedOnly = uiState.isUnplayedOnly,
+    onUnplayedOnlyChange = {
+      viewModel.toggleUnplayedOnly()
+    },
+    layoutMode = layoutMode,
+    onLayoutModeChange = { newMode ->
+      browserPreferences.jellyfinLayoutMode.set(newMode)
+    },
+  )
 
   // Manage Servers Dialog
   ManageJellyfinServersDialog(

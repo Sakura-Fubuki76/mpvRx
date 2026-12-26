@@ -354,11 +354,6 @@ internal fun TvPlayerControls(
               )
             }
             TvPlayerButton(
-              icon = PlayerButton.SWITCH_PLAYER_LAYOUT.icon,
-              contentDescription = stringResource(R.string.player_switch_to_audio),
-              onClick = { viewModel.setAudioPlayerPresentation(true) },
-            )
-            TvPlayerButton(
               icon = Icons.RoundedFilled.MoreVert,
               contentDescription = stringResource(R.string.player_sheets_more_title),
               onClick = { onOpenSheet(Sheets.More) },

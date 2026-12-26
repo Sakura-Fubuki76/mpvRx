@@ -191,10 +191,6 @@ class NoMediaPathFilter(
       runCatching {
         (directory.name.startsWith(".") && !options.includeDotFolders) ||
           excludedMarkerNames.any { File(directory, it).isFile } ||
-          (
-            !options.scanHiddenFolders &&
-              File(directory, app.gyrolet.mpvrx.domain.audiobook.AudiobookMarkerUtils.AUDIOBOOK_MARKER).isFile
-          ) ||
           directory.parentFile?.let(::hasHiddenMarkerInPath) == true
       }.getOrElse { error ->
         Log.w(TAG, "Failed checking hidden-folder ancestry for $path", error)

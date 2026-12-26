@@ -43,7 +43,6 @@ import app.gyrolet.mpvrx.preferences.GesturePreferences
 import app.gyrolet.mpvrx.preferences.PlayerPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
 import app.gyrolet.mpvrx.ui.player.BackAnimationStyle
-import app.gyrolet.mpvrx.ui.player.LocalInAppMusicSheet
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.tv.isTelevision
 import kotlinx.coroutines.Job
@@ -64,21 +63,15 @@ internal fun NavigationBackHandler(
   enabled: Boolean = true,
   onBack: () -> Unit,
 ) {
-  // The live music sheet shares this window. Covered browser pages must not consume its Back
-  // gesture or change tabs, even if a lazy page registered its callback after the player.
-  val musicSheet = LocalInAppMusicSheet.current
   BackHandler(
-    enabled = enabled && LocalNavigationPageActive.current && musicSheet?.isVisible != true,
-    onBack = {
-      // Also cover a Back event arriving before the disabled state reaches the dispatcher.
-      if (musicSheet?.isVisible == true) musicSheet.collapse() else onBack()
-    },
+    enabled = enabled && LocalNavigationPageActive.current,
+    onBack = onBack,
   )
 }
 
 /**
  * [NavigationBackHandler] that also reports a back gesture's progress, for Back that changes the
- * page in place. [onCancel] runs when the gesture is abandoned or the music sheet takes it.
+ * page in place. [onCancel] runs when the gesture is abandoned.
  */
 @Composable
 internal fun NavigationPredictiveBackHandler(
@@ -87,12 +80,11 @@ internal fun NavigationPredictiveBackHandler(
   onCancel: () -> Unit,
   onBack: () -> Unit,
 ) {
-  val musicSheet = LocalInAppMusicSheet.current
   val currentOnProgress by rememberUpdatedState(onProgress)
   val currentOnCancel by rememberUpdatedState(onCancel)
   val currentOnBack by rememberUpdatedState(onBack)
   PredictiveBackHandler(
-    enabled = enabled && LocalNavigationPageActive.current && musicSheet?.isVisible != true,
+    enabled = enabled && LocalNavigationPageActive.current,
   ) { events ->
     try {
       events.collect { event -> currentOnProgress(event) }
@@ -100,12 +92,7 @@ internal fun NavigationPredictiveBackHandler(
       currentOnCancel()
       throw cancelled
     }
-    if (musicSheet?.isVisible == true) {
-      currentOnCancel()
-      musicSheet.collapse()
-    } else {
-      currentOnBack()
-    }
+    currentOnBack()
   }
 }
 

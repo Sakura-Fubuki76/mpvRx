@@ -616,11 +616,6 @@ object MediaFileRepository : KoinComponent {
               // On Android 10+ the file may not be directly accessible via the file system
               // even though it exists in MediaStore. Only skip if the path is invalid.
               val parentPath = file.parent ?: continue
-              if (app.gyrolet.mpvrx.domain.audiobook.AudiobookMarkerUtils
-                  .isAudiobookDirectoryPath(parentPath)
-              ) {
-                continue
-              }
               val durationMs = cursor.getLong(durationColumn)
               if (!scanOptions.includesPath(parentPath, isAudio = true) ||
                 !scanOptions.includesMedia(cursor.getLong(sizeColumn), durationMs, isAudio = true)
@@ -730,11 +725,6 @@ object MediaFileRepository : KoinComponent {
               val path = cursor.getString(dataColumn)?.takeIf { it.isNotBlank() } ?: continue
               val file = File(path)
               if (!BuildConfig.SCOPED_STORAGE_ONLY && !file.exists()) continue
-              if (app.gyrolet.mpvrx.domain.audiobook.AudiobookMarkerUtils
-                  .isAudiobookMediaFile(path)
-              ) {
-                continue
-              }
               val durationMs = cursor.getLong(durationColumn)
               val title = cursor.getString(titleColumn) ?: file.nameWithoutExtension
               val displayName = cursor.getString(displayColumn) ?: file.name

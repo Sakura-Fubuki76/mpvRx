@@ -15,22 +15,6 @@ enum class AudioQuality(
   Unknown(R.string.audio_quality_audio),
 }
 
-internal enum class AudioFormatLogo(
-  val asset: String,
-  val isMonochrome: Boolean = false,
-) {
-  HiRes("HiResAudiologo.svg"),
-  Lossless("AppleLosslesslogo.svg", isMonochrome = true),
-  Lossy("LossyAudiologo.svg"),
-  Cd("CdAudiologo.svg"),
-  Dsd("DSDlogo.svg", isMonochrome = true),
-  DolbyAtmos("DolbyAtmoslogo.svg", isMonochrome = true),
-  DolbyDigital("DolbyDigitallogo.svg", isMonochrome = true),
-  Dts("DtsLogo.svg", isMonochrome = true),
-  Mpegh("MpeghLogo.svg"),
-  Mqa("MqaLogo.svg"),
-}
-
 data class AudioFormatInfo(
   val codecLabel: String,
   val quality: AudioQuality,
@@ -38,25 +22,6 @@ data class AudioFormatInfo(
   val sourceBitDepth: Int?,
   val bitrate: Long?,
 ) {
-  internal val artworkLogo: AudioFormatLogo?
-    get() =
-      when {
-        codecLabel == "DOLBY ATMOS" -> AudioFormatLogo.DolbyAtmos
-        codecLabel == "DOLBY DIGITAL" ||
-          codecLabel == "DOLBY DIGITAL PLUS" ||
-          codecLabel == "DOLBY AC-4" -> AudioFormatLogo.DolbyDigital
-        codecLabel.startsWith("DTS") -> AudioFormatLogo.Dts
-        codecLabel == "MPEG-H" -> AudioFormatLogo.Mpegh
-        codecLabel == "MQA" -> AudioFormatLogo.Mqa
-        quality == AudioQuality.Dsd -> AudioFormatLogo.Dsd
-        quality == AudioQuality.HiRes -> AudioFormatLogo.HiRes
-        quality == AudioQuality.Lossless && sampleRate == 44100 && sourceBitDepth == 16 -> AudioFormatLogo.Cd
-        quality == AudioQuality.Lossless -> AudioFormatLogo.Lossless
-        quality == AudioQuality.Lossy -> AudioFormatLogo.Lossy
-        codecLabel == "DOLBY TRUEHD" -> AudioFormatLogo.DolbyDigital
-        else -> null
-      }
-
   internal val codecBadge: PlaybackFormatBadge
     get() = audioCodecBadge(codecLabel)
 

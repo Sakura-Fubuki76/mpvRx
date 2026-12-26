@@ -86,21 +86,8 @@ import app.gyrolet.mpvrx.presentation.components.rememberLiquidGlassBackdrop
 import app.gyrolet.mpvrx.ui.browser.LocalNavigationBarHeight
 import app.gyrolet.mpvrx.ui.browser.MainScreen
 import app.gyrolet.mpvrx.ui.browser.NavigationBarState
-import app.gyrolet.mpvrx.ui.browser.TvSideNavigationDefaults
-import app.gyrolet.mpvrx.ui.browser.components.MiniPlayer
 import app.gyrolet.mpvrx.ui.browser.recentlyplayed.RecentlyPlayedScreen
-import app.gyrolet.mpvrx.ui.browser.rememberMiniPlayerShape
 import app.gyrolet.mpvrx.ui.browser.states.PlayStoreWelcomeDialog
-import app.gyrolet.mpvrx.ui.player.InAppMusicPlayerSheet
-import app.gyrolet.mpvrx.ui.player.LocalInAppMusicSheet
-import app.gyrolet.mpvrx.ui.player.PlayerSheetDestination
-import app.gyrolet.mpvrx.ui.player.PlayerSheetTransitionOverlay
-import app.gyrolet.mpvrx.ui.player.PlayerSheetTransitions
-import app.gyrolet.mpvrx.ui.player.coveredByInAppMusicSheet
-import app.gyrolet.mpvrx.ui.player.inAppMusicSheetMiniSource
-import app.gyrolet.mpvrx.ui.player.playerSheetBackdrop
-import app.gyrolet.mpvrx.ui.player.playerSheetMiniPlacement
-import app.gyrolet.mpvrx.ui.player.rememberInAppMusicSheetState
 import app.gyrolet.mpvrx.ui.remote.RemotePairingPrompt
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.utils.enableEdgeToEdgeCompat
@@ -259,19 +246,12 @@ open class MainActivity : AppCompatActivity() {
 
       MpvrxTheme(transitionState = themeTransitionState) {
         AppWallpaperHost {
-          val musicSheet = rememberInAppMusicSheetState()
-          // Reserve the system button area once for every destination and overlay.
-          // Consuming it here lets nested Scaffolds/sheets avoid adding it twice.
-          CompositionLocalProvider(LocalInAppMusicSheet provides musicSheet) {
-            Surface(
-              modifier = Modifier.fillMaxSize(),
-              color = Color.Transparent,
-            ) {
-              Navigator()
-            }
+          Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color.Transparent,
+          ) {
+            Navigator()
           }
-          // Above the browser and outside its inset padding: the music player fills the window.
-          InAppMusicPlayerSheet(musicSheet)
           RemotePairingPrompt()
           if (showRendererBuildNotice && deviceSupportsVulkan != null) {
             val acknowledgeNotice = {
@@ -321,10 +301,6 @@ open class MainActivity : AppCompatActivity() {
     super.onResume()
     PermissionRecovery.requestRevoked(this, runtimePermissionLauncher)
     refreshLauncherIcon()
-    // The browser is visible again; drop the frozen copy kept for in-player gestures.
-    PlayerSheetTransitions.clearBrowserCache()
-    // Interactive again without the player having taken over, so its expansion is void.
-    PlayerSheetTransitions.abandonExpansion()
     mediaDiscoveryJob?.cancel()
     mediaDiscoveryJob =
       lifecycleScope.launch(Dispatchers.IO) {
@@ -342,16 +318,11 @@ open class MainActivity : AppCompatActivity() {
   override fun onPause() {
     mediaDiscoveryJob?.cancel()
     mediaDiscoveryJob = null
-    // Still on screen here, so this is the last point where the browser layer can be frozen
-    // for the player's swipe-down and predictive-back previews.
-    PlayerSheetTransitions.captureBrowser()
     super.onPause()
   }
 
   override fun onStop() {
     super.onStop()
-    // The fullscreen window now covers the browser; its source mini player can leave composition.
-    PlayerSheetTransitions.releaseExpansionHold()
   }
 
   override fun onDestroy() {
@@ -464,11 +435,6 @@ open class MainActivity : AppCompatActivity() {
         openUpdateSheet = false
       }
     }
-    val liquidGlassEnabled by appearancePreferences.liquidGlassEnabled.collectAsState()
-    val legacyNavigationBar by appearancePreferences.legacyNavigationBar.collectAsState()
-    val connectedMiniPlayerNavigation by appearancePreferences.connectedMiniPlayerNavigation.collectAsState()
-    val musicSheet = LocalInAppMusicSheet.current
-
     // Provide both LocalBackStack and the LazyList/Grid states to all screens
     CompositionLocalProvider(
       LocalBackStack provides typedBackstack,
@@ -483,91 +449,19 @@ open class MainActivity : AppCompatActivity() {
       }
 
       if (hasNavEntries) {
-        val miniPlayerBackdrop = rememberLiquidGlassBackdrop()
-        var browserRootLeft by remember { mutableStateOf(0f) }
-        BoxWithConstraints(
-          modifier =
-            Modifier.fillMaxSize().onGloballyPositioned {
-              browserRootLeft =
-                it.positionInRoot().x
-            },
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
           val density = LocalDensity.current
-          val layoutDirection = LocalLayoutDirection.current
-          val safeInsets =
-            WindowInsets.systemBars
-              .union(WindowInsets.displayCutout)
-              .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-          val leftInset = with(density) { safeInsets.getLeft(density, layoutDirection).toDp() }
-          val rightInset = with(density) { safeInsets.getRight(density, layoutDirection).toDp() }
           val isMainScreen = typedBackstack.lastOrNull() == MainScreen
-          val isDualPane = isMainScreen && !legacyNavigationBar && NavigationBarState.isDualPaneLayout
-          val isNavBarVisible = isMainScreen && NavigationBarState.isNavBarVisible
-          val spacing = NavigationBarState.floatingBarSpacing
-          val canPlaceBeside =
-            isNavBarVisible &&
-              !legacyNavigationBar &&
-              !isDualPane &&
-              !DeviceFormFactor.isTelevision(context) &&
-              NavigationBarState.canPlaceMiniPlayerBesideNavigation(maxWidth - leftInset - rightInset)
-          val dockedPlayer =
-            connectedMiniPlayerNavigation &&
-              isNavBarVisible &&
-              !legacyNavigationBar &&
-              !isDualPane &&
-              !canPlaceBeside &&
-              !DeviceFormFactor.isTelevision(context) &&
-              NavigationBarState.isMiniPlayerVisible &&
-              NavigationBarState.miniPlayerConnectionEnabled
-          val reducedMotion = AppMotion.shouldReduceMotion()
-          val dockFraction by animateFloatAsState(
-            targetValue = if (dockedPlayer) 1f else 0f,
-            animationSpec = if (reducedMotion) snap() else tween(320, easing = FastOutSlowInEasing),
-            label = "mini_player_dock_placement",
-          )
-          val navigationStart =
-            if (layoutDirection == LayoutDirection.Ltr) {
-              NavigationBarState.navbarLeftOffset - leftInset
-            } else {
-              maxWidth - NavigationBarState.navbarLeftOffset - NavigationBarState.navbarWidth - rightInset
-            }
-          val dockLeft = NavigationBarState.navbarLeftOffset - with(density) { browserRootLeft.toDp() }
-          val dockStart =
-            if (layoutDirection == LayoutDirection.Ltr) {
-              dockLeft
-            } else {
-              maxWidth - dockLeft - NavigationBarState.navbarWidth
-            }
-          val targetBesideStartSpacing = spacing + NavigationBarState.navbarWidth + spacing
-          val currentBesideStartSpacing = (navigationStart + NavigationBarState.navbarWidth + spacing).coerceAtLeast(spacing)
-          val besideSlideOffset =
-            if (canPlaceBeside) {
-              (currentBesideStartSpacing - targetBesideStartSpacing).coerceAtLeast(0.dp)
-            } else {
-              0.dp
-            }
-          val besideNavigation = canPlaceBeside
-          SideEffect {
-            NavigationBarState.isMiniPlayerBesideNavigation = besideNavigation
-            NavigationBarState.isMiniPlayerDocked = dockedPlayer
-            NavigationBarState.dockProgress = dockFraction
-          }
-          val miniPlayerShape = rememberMiniPlayerShape()
 
           CompositionLocalProvider(
             LocalNavigationBarHeight provides NavigationBarState.bottomOverlayClearance,
           ) {
             ScreenNavDisplay(
-              modifier =
-                Modifier
-                  .fillMaxSize()
-                  .coveredByInAppMusicSheet(musicSheet)
-                  .playerSheetBackdrop()
-                  .captureLiquidGlassBackdrop(miniPlayerBackdrop, liquidGlassEnabled),
+              modifier = Modifier.fillMaxSize(),
               backStack = typedBackstack,
               opaqueFrom = app.gyrolet.mpvrx.ui.preferences.PreferencesScreen,
               tvSafeArea = true,
-              bottomOverlayClearance = NavigationBarState.miniPlayerClearance,
+              bottomOverlayClearance = 0.dp,
               bottomOverlayExempt = setOf(MainScreen, RecentlyPlayedScreen),
               onBack = {
                 if (typedBackstack.size <= 1 || !typedBackstack.popSafely()) {
@@ -598,113 +492,6 @@ open class MainActivity : AppCompatActivity() {
                   ),
             )
           }
-
-          val playerHandoff =
-            PlayerSheetTransitions.motion != null ||
-              PlayerSheetTransitions.collapsedMediaId != null ||
-              PlayerSheetTransitions.expandingMediaId != null
-          val placementAnimation =
-            if (reducedMotion || playerHandoff) {
-              snap()
-            } else {
-              tween<Float>(
-                durationMillis = 320,
-                easing = FastOutSlowInEasing,
-              )
-            }
-          val targetLift =
-            when {
-              NavigationBarState.isInSelectionMode -> NavigationBarState.selectionBarClearance - spacing
-              isNavBarVisible && !besideNavigation && !isDualPane ->
-                NavigationBarState.navigationBarClearance - spacing -
-                  (spacing - NavigationBarState.connectedDockSpacing) * dockFraction
-              else -> 0.dp
-            }
-          var lastLift by remember { mutableStateOf(targetLift) }
-          SideEffect {
-            if (targetLift > 0.dp) lastLift = targetLift
-          }
-          val liftFraction by animateFloatAsState(
-            targetValue = if (targetLift > 0.dp) 1f else 0f,
-            animationSpec = placementAnimation,
-            label = "mini_player_bottom_clearance",
-          )
-          // Animate visibility changes, not heights that the navigation is already animating.
-          val miniPlayerLift = (if (targetLift > 0.dp) targetLift else lastLift) * liftFraction
-          // Follow the measured navigation edge directly, including its alignment animation.
-          val startInset =
-            if (isDualPane) {
-              0.dp
-            } else if (layoutDirection ==
-              LayoutDirection.Ltr
-            ) {
-              leftInset
-            } else {
-              rightInset
-            }
-          val endInset =
-            if (isDualPane) {
-              0.dp
-            } else if (layoutDirection == LayoutDirection.Ltr) {
-              rightInset
-            } else {
-              leftInset
-            }
-          val standaloneStart = startInset + if (besideNavigation) targetBesideStartSpacing else spacing
-          val standaloneEnd = endInset + spacing
-          val dockEnd = (maxWidth - dockStart - NavigationBarState.navbarWidth).coerceAtLeast(0.dp)
-          val startSpacing = standaloneStart * (1f - dockFraction) + dockStart.coerceAtLeast(0.dp) * dockFraction
-          val endSpacing = standaloneEnd * (1f - dockFraction) + dockEnd * dockFraction
-
-          val miniPlayerModifier =
-            if (DeviceFormFactor.isTelevision(context)) {
-              // TV: a compact card in the bottom-end corner, inside the overscan-safe area and clear
-              // of the side rail, instead of a full-width bar covering the rail's Settings item.
-              Modifier
-                .align(Alignment.BottomEnd)
-                .padding(
-                  start = TvSideNavigationDefaults.CollapsedWidth + spacing,
-                  end = TvSafeArea.Horizontal,
-                  bottom = TvSafeArea.Vertical,
-                ).widthIn(max = 480.dp)
-                .fillMaxWidth()
-                .offset(y = -miniPlayerLift)
-            } else {
-              Modifier
-                .align(if (isDualPane) Alignment.BottomEnd else Alignment.BottomStart)
-                .fillMaxWidth(if (isDualPane) 0.6f else 1f)
-                .windowInsetsPadding(
-                  if (isDualPane) {
-                    safeInsets.only(WindowInsetsSides.End + WindowInsetsSides.Bottom)
-                  } else {
-                    safeInsets.only(WindowInsetsSides.Bottom)
-                  },
-                ).padding(start = startSpacing, end = endSpacing, bottom = spacing)
-                .graphicsLayer {
-                  val offsetPx = besideSlideOffset.toPx()
-                  translationX = if (layoutDirection == LayoutDirection.Ltr) offsetPx else -offsetPx
-                }.offset(y = -miniPlayerLift)
-            }
-
-          Box(
-            modifier =
-              miniPlayerModifier
-                .height(NavigationBarState.miniPlayerHeight)
-                .playerSheetMiniPlacement(
-                  miniPlayerShape,
-                  androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHigh
-                    .copy(alpha = 0.96f),
-                ),
-          )
-          ProvideLiquidGlassBackdrop(
-            backdrop = NavigationBarState.dockBackdrop?.takeIf { dockFraction > 0f } ?: miniPlayerBackdrop,
-            enabled = liquidGlassEnabled,
-          ) {
-            MiniPlayer(
-              modifier = miniPlayerModifier.inAppMusicSheetMiniSource(musicSheet, miniPlayerShape),
-            )
-          }
-          PlayerSheetTransitionOverlay(PlayerSheetDestination.MINI, Modifier.matchParentSize())
         }
       }
 

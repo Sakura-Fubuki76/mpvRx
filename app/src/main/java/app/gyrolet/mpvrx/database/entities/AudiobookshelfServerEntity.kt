@@ -11,7 +11,6 @@ package app.gyrolet.mpvrx.database.entities
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
-import app.gyrolet.mpvrx.domain.audiobookshelf.AudiobookshelfServer
 
 @Entity(tableName = "audiobookshelf_servers")
 data class AudiobookshelfServerEntity(
@@ -24,30 +23,4 @@ data class AudiobookshelfServerEntity(
   val userId: String = "",
   val activeLibraryId: String? = null,
   val lastConnected: Long = 0,
-) {
-  fun toDomain(): AudiobookshelfServer =
-    AudiobookshelfServer(
-      id = id,
-      name = name,
-      serverUrl = serverUrl,
-      username = username,
-      token = token,
-      userId = userId,
-      activeLibraryId = activeLibraryId,
-      lastConnected = lastConnected,
-    )
-
-  companion object {
-    fun fromDomain(server: AudiobookshelfServer): AudiobookshelfServerEntity =
-      AudiobookshelfServerEntity(
-        id = server.id,
-        name = server.name,
-        serverUrl = server.serverUrl,
-        username = server.username,
-        token = server.token,
-        userId = server.userId,
-        activeLibraryId = server.activeLibraryId,
-        lastConnected = server.lastConnected,
-      )
-  }
-}
+)

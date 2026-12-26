@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package app.gyrolet.mpvrx.ui.player.controls.components.sheets
 
+import android.content.Context
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,8 +56,6 @@ import app.gyrolet.mpvrx.ui.components.themedSegmentedButtonColors
 import app.gyrolet.mpvrx.ui.player.AutoEq
 import app.gyrolet.mpvrx.ui.player.EQ_TARGET_REFERENCE_HZ
 import app.gyrolet.mpvrx.ui.player.EqTargetPoint
-import app.gyrolet.mpvrx.ui.player.audioInfoKhz
-import app.gyrolet.mpvrx.ui.player.audioInfoNumber
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.player.eqTargetResponseAt
 import app.gyrolet.mpvrx.ui.theme.AppShapeScale
@@ -64,6 +63,7 @@ import app.gyrolet.mpvrx.ui.theme.spacing
 import app.gyrolet.mpvrx.utils.logging.Log
 import org.koin.compose.koinInject
 import java.io.IOException
+import java.text.NumberFormat
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.pow
@@ -284,3 +284,20 @@ private fun HarmanResponsePlot(
     color = colors.primary,
   )
 }
+
+private fun Context.audioInfoNumber(value: Int): String =
+  NumberFormat.getIntegerInstance(resources.configuration.locales[0]).format(value)
+
+private fun Context.audioInfoNumber(
+  value: Double,
+  fractionDigits: Int = 0,
+): String =
+  NumberFormat
+    .getNumberInstance(resources.configuration.locales[0])
+    .apply {
+      minimumFractionDigits = 0
+      maximumFractionDigits = fractionDigits
+    }.format(value)
+
+private fun Context.audioInfoKhz(hz: Double): String =
+  getString(R.string.audio_info_khz, audioInfoNumber(hz / 1_000.0, fractionDigits = 1))

@@ -38,9 +38,6 @@ import app.gyrolet.mpvrx.preferences.AudioPreferences
 import app.gyrolet.mpvrx.preferences.BrowserPreferences
 import app.gyrolet.mpvrx.preferences.SubtitlesPreferences
 import app.gyrolet.mpvrx.repository.JellyfinRepository
-import app.gyrolet.mpvrx.ui.browser.music.MusicSortField
-import app.gyrolet.mpvrx.ui.browser.music.MusicSortOrder
-import app.gyrolet.mpvrx.ui.browser.music.MusicViewMode
 import app.gyrolet.mpvrx.ui.player.PlaybackIdentity
 import app.gyrolet.mpvrx.utils.logging.Log
 import app.gyrolet.mpvrx.utils.media.MediaUtils
@@ -145,9 +142,6 @@ data class JellyfinUiState(
   val searchCategory: JellyfinSearchCategory = JellyfinSearchCategory.ALL,
   // Jellyfin Music Tab State (AFinity style)
   val musicActiveTab: JellyfinMusicTab = JellyfinMusicTab.HOME,
-  val musicViewMode: MusicViewMode = MusicViewMode.GRID,
-  val musicSortField: MusicSortField = MusicSortField.TITLE,
-  val musicSortOrder: MusicSortOrder = MusicSortOrder.ASCENDING,
   val musicFavorites: List<JellyfinItem> = emptyList(),
   val musicJumpBackIn: List<JellyfinItem> = emptyList(),
   val musicRecentlyPlayedAlbums: List<JellyfinItem> = emptyList(),
@@ -206,14 +200,7 @@ class JellyfinViewModel(
   private val renderedDynamicItemIds = mutableSetOf<String>()
   private var loadedMusicHomeLibraryId: String? = null
 
-  private val _uiState =
-    MutableStateFlow(
-      JellyfinUiState(
-        musicViewMode = browserPreferences.jellyfinMusicViewMode.get(),
-        musicSortField = browserPreferences.jellyfinMusicSortField.get(),
-        musicSortOrder = browserPreferences.jellyfinMusicSortOrder.get(),
-      ),
-    )
+  private val _uiState = MutableStateFlow(JellyfinUiState())
   val uiState: StateFlow<JellyfinUiState> = _uiState.asStateFlow()
 
   init {
@@ -1584,21 +1571,6 @@ class JellyfinViewModel(
     } else {
       loadMusicTabItems(active, library, tab)
     }
-  }
-
-  fun setMusicViewMode(mode: MusicViewMode) {
-    browserPreferences.jellyfinMusicViewMode.set(mode)
-    _uiState.update { it.copy(musicViewMode = mode) }
-  }
-
-  fun setMusicSortField(field: MusicSortField) {
-    browserPreferences.jellyfinMusicSortField.set(field)
-    _uiState.update { it.copy(musicSortField = field) }
-  }
-
-  fun setMusicSortOrder(order: MusicSortOrder) {
-    browserPreferences.jellyfinMusicSortOrder.set(order)
-    _uiState.update { it.copy(musicSortOrder = order) }
   }
 
   private fun loadMusicTabItems(

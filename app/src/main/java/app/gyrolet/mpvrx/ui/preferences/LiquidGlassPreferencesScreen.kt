@@ -77,7 +77,6 @@ object LiquidGlassPreferencesScreen : ScrollableSettingsScreen {
     val enabled by preferences.liquidGlassEnabled.collectAsState()
     val glassInHdr by preferences.liquidGlassInHdr.collectAsState()
     val glassInVideoPlayer by preferences.liquidGlassInVideoPlayer.collectAsState()
-    val glassInAudioPlayer by preferences.liquidGlassInAudioPlayer.collectAsState()
     var showHdrWarning by rememberSaveable { mutableStateOf(false) }
 
     if (showHdrWarning) {
@@ -205,20 +204,6 @@ object LiquidGlassPreferencesScreen : ScrollableSettingsScreen {
                       },
                       enabled = enabled && supported,
                       modifier = Modifier.settingsSearchTarget(R.string.pref_liquid_glass_in_video_player_title),
-                    )
-                    PreferenceDivider()
-                    SwitchPreference(
-                      value = glassInAudioPlayer,
-                      onValueChange = preferences.liquidGlassInAudioPlayer::set,
-                      title = { Text(stringResource(R.string.pref_liquid_glass_in_audio_player_title)) },
-                      summary = {
-                        Text(
-                          text = stringResource(R.string.pref_liquid_glass_in_audio_player_summary),
-                          color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                      },
-                      enabled = enabled && supported,
-                      modifier = Modifier.settingsSearchTarget(R.string.pref_liquid_glass_in_audio_player_title),
                     )
                   }
                 }

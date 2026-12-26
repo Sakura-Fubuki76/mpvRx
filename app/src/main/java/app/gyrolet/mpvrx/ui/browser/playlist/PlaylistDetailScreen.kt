@@ -327,31 +327,6 @@ data class PlaylistDetailScreen(
       startIndex: Int,
     ) {
       val isAudio = item.video.isAudio || (playlist?.isAudio == true)
-      if (MediaUtils.shouldPlayInMiniPlayerOnly(isAudio)) {
-        val queueItems =
-          filteredVideoItems.map { playlistEntry ->
-            val fallback = Uri.parse(playlistEntry.video.path)
-            val uri =
-              playlistEntry.video.uri.takeIf { it != Uri.EMPTY && it.toString().isNotBlank() }
-                ?: fallback.takeIf { !it.scheme.isNullOrBlank() }
-                ?: Uri.fromFile(java.io.File(playlistEntry.video.path))
-            val headerExtra = buildM3UHeadersExtra(playlist, playlistEntry.playlistItem)
-            val headersMap = headerExtra?.let { mapOf(it[0] to it[1]) }.orEmpty()
-            PlaybackItem.fromUri(
-              uri = uri.toString(),
-              stableId = MediaUtils.playbackIdentity(playlistEntry.video),
-              title = playlistEntry.playlistItem.fileName,
-              mimeType = if (isAudio) "audio/*" else playlistEntry.video.mimeType,
-              headers = headersMap,
-              durationSeconds = (playlistEntry.video.duration / 1000L).toInt().takeIf { it > 0 },
-              videoWidth = playlistEntry.video.width,
-              videoHeight = playlistEntry.video.height,
-            )
-          }
-        MediaUtils.playInMiniPlayer(context, queueItems, startIndex)
-        return
-      }
-
       val fallbackUri = Uri.parse(item.video.path)
       val playUri =
         item.video.uri.takeIf { it != Uri.EMPTY && it.toString().isNotBlank() }

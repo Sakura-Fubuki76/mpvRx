@@ -42,7 +42,6 @@ import app.gyrolet.mpvrx.presentation.crash.UiDiagnostics
 import app.gyrolet.mpvrx.remote.TvInputDispatcher
 import app.gyrolet.mpvrx.remote.TvRemoteServer
 import app.gyrolet.mpvrx.repository.NetworkRepository
-import app.gyrolet.mpvrx.ui.player.MediaPlayerWidget
 import app.gyrolet.mpvrx.ui.player.PlaybackActivityOwner
 import app.gyrolet.mpvrx.ui.player.PlaybackPerformanceTrace
 import app.gyrolet.mpvrx.ui.player.PlaybackPhase
@@ -95,14 +94,6 @@ class App :
     app.gyrolet.mpvrx.utils.media
       .MediaStoreLiveMonitor(this, applicationScope)
   }
-
-  private data class WidgetAppearanceState(
-    val darkMode: DarkMode,
-    val appTheme: AppTheme,
-    val customTheme: String,
-    val selectedCustomThemeName: String,
-    val amoledMode: Boolean,
-  )
 
   private data class WatchTrackingState(
     val item: app.gyrolet.mpvrx.ui.player.PlaybackItem?,
@@ -227,7 +218,6 @@ class App :
     CrashMonitor.ensureInstalled(this)
     CrashMonitor.recordPreviousExits(this)
     startIdleMpvCoreReaper()
-    startWidgetUpdates()
     startWatchStatsTracking()
     applicationScope.launch(Dispatchers.IO) {
       delay(2_000L)
@@ -304,29 +294,6 @@ class App :
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     PlaybackSession.updateStatisticsLanguage(this)
-    MediaPlayerWidget.requestUpdate(this)
-  }
-
-  private fun startWidgetUpdates() {
-    val appearancePreferences: AppearancePreferences = getKoin().get()
-    applicationScope.launch {
-      combine(
-        appearancePreferences.darkMode.changes(),
-        appearancePreferences.appTheme.changes(),
-        appearancePreferences.customTheme.changes(),
-        appearancePreferences.selectedCustomThemeName.changes(),
-        appearancePreferences.amoledMode.changes(),
-      ) { darkMode, appTheme, customTheme, selectedCustomThemeName, amoledMode ->
-        WidgetAppearanceState(darkMode, appTheme, customTheme, selectedCustomThemeName, amoledMode)
-      }.distinctUntilChanged().collect {
-        MediaPlayerWidget.requestUpdate(this@App)
-      }
-    }
-    applicationScope.launch {
-      combine(PlaybackSession.state, PlaybackSession.queue) { state, queue -> state to queue }
-        .distinctUntilChanged()
-        .collect { MediaPlayerWidget.requestUpdate(this@App) }
-    }
   }
 
   private fun startWatchStatsTracking() {

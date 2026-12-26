@@ -14,7 +14,6 @@ import android.net.Uri
 import android.os.SystemClock
 import app.gyrolet.mpvrx.database.repository.PlaylistRepository
 import app.gyrolet.mpvrx.repository.JellyfinRepository
-import app.gyrolet.mpvrx.repository.NavidromeRepository
 import app.gyrolet.mpvrx.utils.logging.Log
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -54,11 +53,9 @@ internal object PlaybackFavorites {
   // The player and the notification both start watching a new item; one server request serves both.
   private const val SERVER_REFRESH_INTERVAL_MS = 5_000L
   private const val JELLYFIN = "jellyfin"
-  private const val NAVIDROME = "navidrome"
 
   private val playlists by lazy { GlobalContext.get().get<PlaylistRepository>() }
   private val jellyfin by lazy { GlobalContext.get().get<JellyfinRepository>() }
-  private val navidrome by lazy { GlobalContext.get().get<NavidromeRepository>() }
   private val scope =
     CoroutineScope(
       SupervisorJob() +
@@ -98,16 +95,6 @@ internal object PlaybackFavorites {
       for ((item, favorite) in serverUpdates) {
         runCatching { item.setFavorite(favorite) }
           .onFailure { error -> Log.w(TAG, "Could not update the favorite on the media server", error) }
-      }
-    }
-    // Stars set in the Navidrome browser.
-    scope.launch {
-      navidrome.favoriteUpdates.collect { (songId, favorite) ->
-        serverFavorites.update { favorites ->
-          favorites.mapValues { (key, value) ->
-            if (key.startsWith("$NAVIDROME:") && key.endsWith(":$songId")) favorite else value
-          }
-        }
       }
     }
   }
@@ -180,7 +167,6 @@ internal object PlaybackFavorites {
             serverFavorites.update { it + (server.key to favorite) }
             val _ = serverUpdates.trySend(server to favorite)
           }
-          MediaPlayerWidget.requestPillUpdate(appContext)
           favorite
         }
       }.await()
@@ -222,7 +208,7 @@ internal object PlaybackFavorites {
     val uri = runCatching { Uri.parse(source) }.getOrNull() ?: return null
     val scheme = uri.scheme?.lowercase()
     if (scheme != "http" && scheme != "https") return null
-    return jellyfinItem(uri) ?: navidromeItem(uri)
+    return jellyfinItem(uri)
   }
 
   private suspend fun jellyfinItem(uri: Uri): ServerItem? {
@@ -249,28 +235,6 @@ internal object PlaybackFavorites {
     )
   }
 
-  private suspend fun navidromeItem(uri: Uri): ServerItem? {
-    val path = uri.path.orEmpty()
-    val isStream =
-      path.contains("/rest/stream", ignoreCase = true) ||
-        path.contains("stream.view", ignoreCase = true) ||
-        uri.query.orEmpty().contains("stream.view", ignoreCase = true)
-    if (!isStream) return null
-    val songId = uri.getQueryParameter("id")?.takeIf(String::isNotBlank) ?: return null
-    val username = uri.getQueryParameter("u")
-    val host = uri.host.orEmpty()
-    val servers = navidrome.allServers.first()
-    val server =
-      servers.firstOrNull { it.serverUrl.contains(host) || (!username.isNullOrBlank() && it.username == username) }
-        ?: servers.firstOrNull()
-        ?: return null
-    return ServerItem(
-      key = "$NAVIDROME:${server.id}:$songId",
-      fetchFavorite = { navidrome.getSong(server, songId).getOrNull()?.isFavorite },
-      setFavorite = { favorite -> navidrome.toggleFavorite(server, songId, favorite).getOrThrow() },
-    )
-  }
-
   private fun refreshServerFavorite(
     context: Context,
     server: ServerItem,
@@ -282,11 +246,9 @@ internal object PlaybackFavorites {
     val changes = serverChanges[server.key]
     scope.launch {
       val favorite = runCatching { server.fetchFavorite() }.getOrNull() ?: return@launch
-      val previous = serverFavorites.value[server.key]
       serverFavorites.update { favorites ->
         if (serverChanges[server.key] == changes) favorites + (server.key to favorite) else favorites
       }
-      if (serverFavorites.value[server.key] != previous) MediaPlayerWidget.requestPillUpdate(context)
     }
   }
 }

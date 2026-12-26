@@ -103,7 +103,6 @@ import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.controls.components.rememberTvInitialFocusRequester
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.player.controls.components.tvInitialFocus
-import app.gyrolet.mpvrx.ui.player.visualizer.MpvPcmCapture
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.theme.AppShapeScale
 import app.gyrolet.mpvrx.ui.theme.expressiveDisplayFontForText
@@ -145,8 +144,7 @@ fun PermissionDeniedState(
 
   val isPlayStoreBuild = remember { BuildConfig.SCOPED_STORAGE_ONLY }
 
-  // Only the visualizers record audio, and FongMi builds hand them mpv's decoded audio instead.
-  val asksForAudio = remember { !BuildConfig.IS_PLAY_STORE_BUILD && !MpvPcmCapture.isBuildSupported }
+  val asksForAudio = false
 
   var isFileGranted by remember { mutableStateOf(checkFilePermission(context)) }
   var isNotificationGranted by remember { mutableStateOf(checkNotificationPermission(context)) }

@@ -65,76 +65,6 @@ data class PlaybackSubtitleTrack(
  * bypassing MediaUtils.
  */
 object MediaUtils {
-  fun shouldPlayInMiniPlayerOnly(isAudio: Boolean): Boolean {
-    if (!isAudio || !NavigationBarState.isMiniPlayerVisible) return false
-    if (userScriptRuntimeNeedsReload()) return false
-    val sessionState = PlaybackSession.state.value
-    val isServiceActive = MediaPlaybackService.isForegroundActive()
-    val isSessionActive =
-      sessionState.phase == PlaybackPhase.READY ||
-        sessionState.phase == PlaybackPhase.BACKGROUND
-    return isServiceActive || isSessionActive
-  }
-
-  fun playInMiniPlayer(
-    context: Context,
-    queueItems: List<PlaybackItem>,
-    startIndex: Int = 0,
-    forceResumeAudioPosition: Boolean = false,
-  ) {
-    if (queueItems.isEmpty()) return
-    val selectedIndex = startIndex.coerceIn(queueItems.indices)
-    if (userScriptRuntimeNeedsReload()) {
-      val token = PreparedPlaybackLaunchStore.stage(queueItems, selectedIndex, isExplicitQueue = true)
-      startPlayer(
-        context,
-        Intent(context, PlayerActivity::class.java)
-          .setAction(Intent.ACTION_VIEW)
-          .setData(Uri.parse(queueItems[selectedIndex].originalUri))
-          .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-          .putExtra("internal_launch", true)
-          .putExtra("is_audio", true)
-          .putExtra(PlayerActivity.EXTRA_PREPARED_PLAYBACK_QUEUE, true)
-          .putExtra(PlayerActivity.EXTRA_PREPARED_PLAYBACK_TOKEN, token)
-          .putExtra("playlist_index", selectedIndex)
-          // Preserve the explicit FAB/history resume intent when a script reload forces a new player.
-          .putExtra("launch_source", if (forceResumeAudioPosition) "quick_play_fab" else "mini_player"),
-      )
-      return
-    }
-    PlaybackSession.replaceQueue(queueItems, selectedIndex, isExplicitQueue = true)
-    val item = queueItems[selectedIndex]
-    PlaybackSession.load(
-      item,
-      resumeAudioPosition = true,
-      forceResumeAudioPosition = forceResumeAudioPosition,
-    )
-    PlaybackSession.setPropertyBoolean("pause", false)
-    PlaybackSession.markBackground()
-    NavigationBarState.isMiniPlayerVisible = true
-
-    val serviceIntent =
-      Intent(context, MediaPlaybackService::class.java).apply {
-        putExtra("media_title", item.title)
-        putExtra("media_artist", item.artist)
-        putExtra("media_uri", item.originalUri)
-        putExtra("media_identifier", item.stableId)
-        putExtra("audio_background_playback", true)
-        putExtra("is_audio", true)
-      }
-    // Music in the mini player always has its media notification. This runs from visible UI, which
-    // may always start a media foreground service.
-    MediaPlaybackService.startBackground(context, serviceIntent)
-  }
-
-  private fun userScriptRuntimeNeedsReload(): Boolean {
-    val preferences =
-      org.koin.core.context.GlobalContext
-        .get()
-        .get<app.gyrolet.mpvrx.preferences.AdvancedPreferences>()
-    return PlaybackSession.userScriptsNeedReload(preferences.userScriptsConfigurationKey())
-  }
-
   fun playFiles(
     videos: List<Video>,
     context: Context,
@@ -163,11 +93,6 @@ object MediaUtils {
           videoHeight = video.height,
         )
       }
-
-    if (shouldPlayInMiniPlayerOnly(isAudioMedia)) {
-      playInMiniPlayer(context, queueItems, selectedIndex)
-      return
-    }
 
     val launchToken =
       PreparedPlaybackLaunchStore.stage(
@@ -343,51 +268,6 @@ object MediaUtils {
         HttpUtils.isDirectRadioUrl(playbackUri) ||
         sourceMimeType?.startsWith("audio/", ignoreCase = true) == true ||
         (localPath?.let { File(it).extension.lowercase() in FileTypeUtils.AUDIO_EXTENSIONS } ?: false)
-
-    if (shouldPlayInMiniPlayerOnly(isAudioMedia)) {
-      val queueItems =
-        if (playlist.isNotEmpty()) {
-          val selIndex = playlistIndex.coerceIn(playlist.indices)
-          playlist.mapIndexed { idx, pUri ->
-            PlaybackItem.fromUri(
-              uri = pUri.toString(),
-              title = playlistTitles.getOrNull(idx) ?: title,
-              artist = playlistArtists.getOrNull(idx),
-              mimeType = "audio/*",
-              headers = headers.orEmpty(),
-              artworkUri =
-                playlistArtworkUrls.getOrNull(idx)?.takeIf(String::isNotBlank)
-                  ?: posterUrl?.takeIf { idx == selIndex },
-              durationSeconds = playlistDurationsSeconds.getOrNull(idx)?.takeIf { it > 0 },
-            )
-          }
-        } else {
-          val durSec =
-            playlistDurationsSeconds.firstOrNull()?.takeIf { it > 0 }
-              ?: videoSource?.let { (it.duration / 1000L).toInt().takeIf { d -> d > 0 } }
-          listOf(
-            PlaybackItem.fromUri(
-              uri = playbackUri.toString(),
-              stableId = localPath?.let(PlaybackIdentity::forLocalPath),
-              title = title ?: videoSource?.displayName,
-              artist = playlistArtists.firstOrNull(),
-              mimeType = "audio/*",
-              headers = headers.orEmpty(),
-              artworkUri = posterUrl ?: playlistArtworkUrls.firstOrNull(),
-              durationSeconds = durSec,
-            ),
-          )
-        }
-      playInMiniPlayer(
-        context,
-        queueItems,
-        playlistIndex,
-        // The history/FAB resume buttons are an explicit request to continue this file;
-        // do not let the audio-resume kind gate restart it at zero (#1204).
-        forceResumeAudioPosition = launchSource.isHistoryResumeLaunch(),
-      )
-      return
-    }
 
     val intent = Intent(Intent.ACTION_VIEW, playbackUri)
     val torrentSource =

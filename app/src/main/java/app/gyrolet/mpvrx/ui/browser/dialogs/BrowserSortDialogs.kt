@@ -28,9 +28,6 @@ import app.gyrolet.mpvrx.preferences.RecentSortType
 import app.gyrolet.mpvrx.preferences.SortOrder
 import app.gyrolet.mpvrx.preferences.VideoSortType
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.ui.browser.music.MusicSortField
-import app.gyrolet.mpvrx.ui.browser.music.MusicSortOrder
-import app.gyrolet.mpvrx.ui.browser.music.MusicViewMode
 import app.gyrolet.mpvrx.ui.icons.Icons
 import org.koin.compose.koinInject
 
@@ -1854,106 +1851,6 @@ fun NetworkSortDialog(
           browserPreferences.manualGridColumnsEnabled.set(enabled)
         },
       ),
-  )
-}
-
-@Composable
-fun MusicSortDialog(
-  isOpen: Boolean,
-  onDismiss: () -> Unit,
-  sortField: MusicSortField,
-  sortOrder: MusicSortOrder,
-  viewMode: MusicViewMode,
-  onSortFieldChange: (MusicSortField) -> Unit,
-  onSortOrderChange: (MusicSortOrder) -> Unit,
-  onViewModeChange: (MusicViewMode) -> Unit,
-  // Restricts which sort fields are offered. Callers backed by a store that can't persist
-  // every MusicSortField (e.g. VideoSortType, which has no Artist/Album) should pass only the
-  // subset they can actually honor, otherwise selecting an unsupported field silently falls
-  // back to Title with no visible feedback.
-  availableFields: List<MusicSortField> =
-    listOf(
-      MusicSortField.TITLE,
-      MusicSortField.ARTIST,
-      MusicSortField.ALBUM,
-      MusicSortField.DURATION,
-      MusicSortField.DATE_ADDED,
-    ),
-  trackCountLabel: String = MusicSortField.TRACK_COUNT.displayName,
-) {
-  val browserPreferences = koinInject<BrowserPreferences>()
-  val musicCoverArtSize by browserPreferences.musicCoverArtSize.collectAsState()
-  val musicGridCoverArtSize by browserPreferences.musicGridCoverArtSize.collectAsState()
-  val effectiveSortField = sortField.takeIf { it in availableFields } ?: availableFields.firstOrNull() ?: sortField
-  val fieldLabel = { field: MusicSortField ->
-    if (field == MusicSortField.TRACK_COUNT) trackCountLabel else field.displayName
-  }
-
-  val fieldIcon = { field: MusicSortField ->
-    when (field) {
-      MusicSortField.TITLE -> Icons.RoundedFilled.Title
-      MusicSortField.ARTIST -> Icons.RoundedFilled.Mic
-      MusicSortField.ALBUM -> Icons.RoundedFilled.Audiotrack
-      MusicSortField.DURATION -> Icons.RoundedFilled.AccessTime
-      MusicSortField.DATE_ADDED -> Icons.RoundedFilled.CalendarToday
-      MusicSortField.TRACK_COUNT -> Icons.RoundedFilled.QueueMusic
-      MusicSortField.YEAR -> Icons.RoundedFilled.CalendarToday
-    }
-  }
-
-  SortDialog(
-    isOpen = isOpen,
-    onDismiss = onDismiss,
-    title = stringResource(R.string.sort_view_options),
-    sortType = fieldLabel(effectiveSortField),
-    onSortTypeChange = { typeName ->
-      availableFields.find { fieldLabel(it) == typeName }?.let(onSortFieldChange)
-    },
-    sortOrderAsc = sortOrder == MusicSortOrder.ASCENDING,
-    onSortOrderChange = { isAsc ->
-      onSortOrderChange(if (isAsc) MusicSortOrder.ASCENDING else MusicSortOrder.DESCENDING)
-    },
-    types = availableFields.map(fieldLabel),
-    icons = availableFields.map(fieldIcon),
-    showSortOptions = availableFields.isNotEmpty(),
-    getLabelForType = { type, _ ->
-      when (type) {
-        MusicSortField.TITLE.displayName,
-        MusicSortField.ARTIST.displayName,
-        MusicSortField.ALBUM.displayName,
-        -> Pair("A-Z", "Z-A")
-        MusicSortField.DURATION.displayName -> Pair("Shortest", "Longest")
-        MusicSortField.DATE_ADDED.displayName -> Pair("Oldest", "Newest")
-        MusicSortField.YEAR.displayName -> Pair("Oldest", "Newest")
-        trackCountLabel -> Pair("Fewest", "Most")
-        else -> Pair("Asc", "Desc")
-      }
-    },
-    layoutModeSelector =
-      ViewModeSelector(
-        label = "Layout",
-        firstOptionLabel = "List",
-        secondOptionLabel = "Grid",
-        firstOptionIcon = Icons.RoundedFilled.ViewList,
-        secondOptionIcon = Icons.RoundedFilled.GridView,
-        isFirstOptionSelected = viewMode == MusicViewMode.LIST,
-        onViewModeChange = { isList ->
-          onViewModeChange(if (isList) MusicViewMode.LIST else MusicViewMode.GRID)
-        },
-      ),
-    videoGridColumnSelector =
-      if (viewMode == MusicViewMode.LIST) {
-        coverArtSizeSelector(musicCoverArtSize, browserPreferences.musicCoverArtSize::set)
-      } else {
-        GridColumnSelector(
-          label = "Cover Art Size",
-          currentValue = musicGridCoverArtSize,
-          onValueChange = { browserPreferences.musicGridCoverArtSize.set(it) },
-          valueRange = 100f..260f,
-          steps = 31,
-          unitSuffix = "dp",
-        )
-      },
   )
 }
 

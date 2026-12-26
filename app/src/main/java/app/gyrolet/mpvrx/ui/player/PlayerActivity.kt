@@ -114,7 +114,6 @@ import app.gyrolet.mpvrx.ui.cast.CastPlaybackController
 import app.gyrolet.mpvrx.ui.player.components.VideoAmbientBackground
 import app.gyrolet.mpvrx.ui.player.components.rememberVideoAmbientFrame
 import app.gyrolet.mpvrx.ui.player.controls.PlayerControls
-import app.gyrolet.mpvrx.ui.player.controls.PresentationArtwork
 import app.gyrolet.mpvrx.ui.player.controls.components.panels.toColorHexString
 import app.gyrolet.mpvrx.ui.player.controls.tvScrubStepSeconds
 import app.gyrolet.mpvrx.ui.player.ytdlp.YouTubeAuthenticationRecovery
@@ -471,26 +470,15 @@ class PlayerActivity :
   private var wasInPipMode = false
   private var isAmbientPipMode by mutableStateOf(false)
 
-  // The video layout's Liquid Glass samples this album art recording while audio plays there.
-  private var presentationArtworkBackdrop by mutableStateOf<LayerBackdrop?>(null)
-
-  // The layout last applied to the window; a change switches orientation and brightness with it.
-  private var shownAudioLayout: Boolean? = null
   private val videoHiddenForGeneration = MutableStateFlow<Long?>(null)
   private var handledPipDismissal = false
   private var pendingPipExitResolution = false
   private var pendingBackgroundTransition = false
   private var pendingBackNavigationBackgroundTransition = false
-  private var returnToBrowserAfterMinimize = false
-  private var predictivePlayerSheetDrag: PlayerSheetDrag? = null
-  private var predictivePlayerSheetRestoreJob: Job? = null
 
   // The controls' opacity when a back gesture started previewing the player leaving; NaN otherwise.
   private var predictiveBackControlsAlpha = Float.NaN
 
-  // The player shrinks itself into the mini player before finishing; see PlayerSheetTransitions.
-  private var sheetCollapse = SheetCollapse.NONE
-  private var finishAfterSheetCollapse = false
   private var backPressHandlerInstalled = false
   private var noisyReceiverRegistered = false
   private var isInBackgroundPlayback = false // Track if we are currently in background playback mode
@@ -739,19 +727,11 @@ class PlayerActivity :
     // Derive every init option value up front on IO. Only the option writes themselves need the
     // core, so this overlaps with layout inflation and the Compose trees.
     player.prepareInitInputs()
-    val animateSheet =
-      intent.action == MediaPlaybackService.ACTION_OPEN_PLAYER &&
-        PlayerSheetTransitions.motion?.destination == PlayerSheetDestination.FULL
-    val launchSource = intent.getStringExtra("launch_source")
-    val isMusicLibraryLaunch =
-      launchSource == "music_library" ||
-        launchSource == "music_play_all" ||
-        launchSource == "music_shuffle"
     val enterAnimation =
-      when {
-        animateSheet || (launchSource == "mini_player" && PlayerSheetTransitions.reducedMotion) -> 0
-        intent.action == MediaPlaybackService.ACTION_OPEN_PLAYER || isMusicLibraryLaunch -> R.anim.slide_in_up
-        else -> android.R.anim.fade_in
+      if (intent.action == MediaPlaybackService.ACTION_OPEN_PLAYER) {
+        R.anim.slide_in_up
+      } else {
+        android.R.anim.fade_in
       }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -793,7 +773,6 @@ class PlayerActivity :
 
     // Let Android create/draw the Surface while assets and libmpv initialize. A blocking join
     // here serializes those independent jobs, even though preparation itself runs on IO.
-    if (animateSheet) setupPlayerControls(ready = false)
     setupBackPressHandler()
     playerCreationJob =
       lifecycleScope.launch {
@@ -901,7 +880,6 @@ class PlayerActivity :
     // Autoplay and visible navigation controls independently need a sibling queue.
     if (playlist.isEmpty() &&
       playlistId == null &&
-      !intent.hasExtra(AudiobookPlayback.EXTRA_BOOK_ID) &&
       playerPreferences.shouldBuildAutomaticQueue(isKnownAudioLaunch(intent)) &&
       !hasReusableSavedPlaybackSession
     ) {
@@ -938,17 +916,6 @@ class PlayerActivity :
 
     val attachedToCurrentSession =
       attachToCurrentPlaybackSessionIfRequested() || attachToSavedPlaybackSessionIfValid()
-    if (attachedToCurrentSession && intent.getBooleanExtra(EXTRA_PLAYER_PRESENTATION_VIDEO, false)) {
-      viewModel.setAudioPlayerPresentation(false)
-      intent.removeExtra(EXTRA_PLAYER_PRESENTATION_VIDEO)
-    } else if (
-      attachedToCurrentSession &&
-      intent.action == MediaPlaybackService.ACTION_OPEN_PLAYER &&
-      intent.getBooleanExtra("is_audio", false) &&
-      !isCurrentMediaKnownAudio()
-    ) {
-      viewModel.setAudioPlayerPresentation(true)
-    }
     if (!attachedToCurrentSession && !restoredSavedPlaylistItem && playlist.isNotEmpty()) {
       pendingSavedPlaylistSelection = null
     }
@@ -983,7 +950,6 @@ class PlayerActivity :
     // The local/network resolver now runs in parallel with this non-critical Android/UI setup.
     setupBackPressHandler()
     setupVideoAmbientBackground()
-    setupPresentationArtwork()
     setupOsdLayer()
     setupPlayerControls()
     setupAudioPlayerViewObserver()
@@ -1103,12 +1069,10 @@ class PlayerActivity :
     val callback =
       object : OnBackPressedCallback(true) {
         override fun handleOnBackStarted(backEvent: BackEventCompat) {
-          if (sheetCollapse != SheetCollapse.NONE) return
           applyPredictiveBackProgress(backEvent)
         }
 
         override fun handleOnBackProgressed(backEvent: BackEventCompat) {
-          if (sheetCollapse != SheetCollapse.NONE) return
           applyPredictiveBackProgress(backEvent)
         }
 
@@ -1117,33 +1081,19 @@ class PlayerActivity :
         }
 
         override fun handleOnBackPressed() {
-          // Already shrinking into the mini player; a second Back must not restart the hand-off.
-          if (sheetCollapse != SheetCollapse.NONE) return
           Log.d(
             TAG,
             "Back pressed: ready=$isReady sheet=${viewModel.sheetShown.value} " +
               "panel=${viewModel.panelShown.value} locked=${viewModel.areControlsLocked.value} " +
               "confirmExit=${gesturePreferences.confirmBackToExit.get()}",
           )
-          val sheetDrag = predictivePlayerSheetDrag
-          predictivePlayerSheetDrag = null
           resetPredictiveBackProgress(animate = false)
           if (!mpvInitialized) {
-            abandonPendingPlayerOpen()
-            // Consumed by the collapse when it started; otherwise it must not outlive this window.
-            sheetDrag?.let(PlayerSheetTransitions::cancelDrag)
+            playerCreationJob?.cancel()
+            finish()
             return
           }
           handleBackPress()
-          if (sheetDrag != null && PlayerSheetTransitions.drag === sheetDrag) {
-            predictivePlayerSheetRestoreJob =
-              lifecycleScope.launch(PlayerMonotonicFrameClock) {
-                if (pendingBackNavigationBackgroundTransition) delay(1_000L)
-                if (PlayerSheetTransitions.drag === sheetDrag) {
-                  PlayerSheetTransitions.restoreDrag(sheetDrag, PlayerSheetTransitions.reducedMotion)
-                }
-              }
-          }
         }
       }
 
@@ -1154,32 +1104,6 @@ class PlayerActivity :
   }
 
   private fun applyPredictiveBackProgress(backEvent: BackEventCompat) {
-    val sheetGesture =
-      if (mpvInitialized) {
-        isReady &&
-          isMiniPlayerEnabled() &&
-          !viewModel.areControlsLocked.value &&
-          viewModel.sheetShown.value == Sheets.None &&
-          viewModel.panelShown.value == Panels.None &&
-          !gesturePreferences.confirmBackToExit.get()
-      } else {
-        canReturnPendingOpenToMiniPlayer()
-      }
-    if (sheetGesture && !PlayerSheetTransitions.reducedMotion) {
-      predictivePlayerSheetRestoreJob?.cancel()
-      val active =
-        predictivePlayerSheetDrag
-          ?: PlayerSheetTransitions.startDrag(
-            PlayerSheetDestination.FULL,
-            PlaybackSession.state.value.currentItem
-              ?.stableId,
-          )
-      if (active != null) {
-        predictivePlayerSheetDrag = active
-        active.expansion = 1f - backEvent.progress.coerceIn(0f, 1f)
-        return
-      }
-    }
     // Only preview leaving when this Back leaves: not while it closes a panel, unlocks controls,
     // or only asks to be pressed again.
     if (predictiveBackControlsAlpha.isNaN() && !backLeavesPlayer()) return
@@ -1215,18 +1139,6 @@ class PlayerActivity :
   }
 
   private fun resetPredictiveBackProgress(animate: Boolean = true) {
-    predictivePlayerSheetRestoreJob?.cancel()
-    predictivePlayerSheetDrag?.let { active ->
-      predictivePlayerSheetDrag = null
-      if (animate && !PlayerSheetTransitions.reducedMotion && ValueAnimator.areAnimatorsEnabled()) {
-        predictivePlayerSheetRestoreJob =
-          lifecycleScope.launch(PlayerMonotonicFrameClock) {
-            PlayerSheetTransitions.restoreDrag(active, reduceMotion = false)
-          }
-      } else {
-        PlayerSheetTransitions.cancelDrag(active)
-      }
-    }
     // Back presses without a preview (keys, TV remotes, Android 13 and older) leave the views alone.
     val controlsAlpha = predictiveBackControlsAlpha
     if (controlsAlpha.isNaN()) return
@@ -1255,41 +1167,11 @@ class PlayerActivity :
       .start()
   }
 
-  override fun minimizeToMiniPlayer(): Boolean {
-    if (pendingBackNavigationBackgroundTransition || viewModel.areControlsLocked.value) return false
-    if (!mpvInitialized ||
-      !ownsPlaybackSession() ||
-      !isReady ||
-      isFinishing ||
-      isDestroyed ||
-      !isMiniPlayerEnabled()
-    ) {
-      return false
-    }
-    if (viewModel.sheetShown.value != Sheets.None || viewModel.panelShown.value != Panels.None) return false
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      val _ =
-        runCatching {
-          setPictureInPictureParams(
-            android.app.PictureInPictureParams
-              .Builder()
-              .setAutoEnterEnabled(false)
-              .build(),
-          )
-        }
-    }
-    returnToBrowserAfterMinimize = true
-    pendingBackNavigationBackgroundTransition = true
-    startSheetCollapse()
-    // The player hands its session to the mini player; onPause starts the service as it leaves.
-    finishIntoBackgroundPlayback()
-    return true
-  }
+  override fun minimizeToMiniPlayer(): Boolean = false
 
   private fun handleBackPress() {
     // The service is already taking over; a second Back must not start or bind it again.
     if (pendingBackNavigationBackgroundTransition) return
-    returnToBrowserAfterMinimize = false
     // Dismiss overlays first; touch devices keep the controls hidden after closing one.
     if (viewModel.sheetShown.value != Sheets.None) {
       lastExitBackPressAtMs = null
@@ -1361,11 +1243,10 @@ class PlayerActivity :
         }
     }
 
-    // Audio hands the live session to the mini player; a video with background playback on keeps
-    // playing in the background. onPause starts the service as the player leaves, as in mpv-android.
-    if ((isMiniPlayerEnabled() && isReady) || videoContinuesInBackground) {
+    // A video with background playback on keeps playing in the background.
+    // onPause starts the service as the player leaves, as in mpv-android.
+    if (videoContinuesInBackground) {
       pendingBackNavigationBackgroundTransition = true
-      startSheetCollapse()
       finishIntoBackgroundPlayback()
       return
     }
@@ -1494,39 +1375,15 @@ class PlayerActivity :
                 onBackPress = ::handleBackPress,
                 videoSurface = binding.player,
                 modifier = Modifier,
-                artworkView = binding.presentationArtwork,
-                artworkBackdrop = presentationArtworkBackdrop,
               )
             }
-            PlayerSheetTransitionOverlay(
-              PlayerSheetDestination.FULL,
-              contentReady = playerControlsReady,
-              onMinimize = ::minimizeFromHandOff,
-            )
             RemotePairingPrompt()
             YouTubeAuthenticationRecovery(onRetry = ::retryAfterYouTubeCookieImport)
           }
         }
       }
     }
-    if (PlayerSheetTransitions.motion?.destination == PlayerSheetDestination.FULL) {
-      composeControls()
-    } else {
-      binding.controls.postOnAnimation { composeControls() }
-    }
-  }
-
-  private fun setupPresentationArtwork() {
-    binding.presentationArtwork.setViewCompositionStrategy(
-      ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed,
-    )
-    // Pre-Android 11 stops inset dispatch at a consuming sibling, which would starve the controls of IME insets.
-    binding.presentationArtwork.consumeWindowInsets = false
-    binding.presentationArtwork.setContent {
-      MpvrxTheme {
-        PresentationArtwork(viewModel) { presentationArtworkBackdrop = it }
-      }
-    }
+    binding.controls.postOnAnimation { composeControls() }
   }
 
   /**
@@ -1566,7 +1423,6 @@ class PlayerActivity :
       val edgeBlend by viewModel.ambientYouTubeEdgeBlend.collectAsState()
       val lifecycleActive by viewModel.isAmbientLifecycleActive.collectAsState()
       val isAudioOnly by viewModel.isAudioOnly.collectAsState()
-      val presentation by viewModel.playerPresentation.collectAsState()
       val playbackState by PlaybackSession.state.collectAsState()
       val osdDimensions by PlaybackSession.propNode["osd-dimensions"].collectAsState()
       val directRect by PlaybackSession.propString[ANDROID_VIDEO_RECT].collectAsState()
@@ -1608,7 +1464,6 @@ class PlayerActivity :
           style == AmbientStyle.YouTube &&
           !MpvConfigOverridePolicy.ownsAny(MpvConfigControlledFeatures.AMBIENT) &&
           !isAudioOnly &&
-          presentation != true &&
           !isAmbientPipMode &&
           playbackReady &&
           playbackState.surfaceAttached
@@ -1843,23 +1698,17 @@ class PlayerActivity :
             },
             ::Pair,
           ),
-          viewModel.playerPresentation,
           viewModel.isAudioOnly,
           combine(PlaybackSession.propString["vid"], PlaybackSession.propBoolean["vo-configured"], ::Pair),
           videoHiddenForGeneration,
-        ) { (state, statisticsOnSurface), presentation, audioOnly, (_, voConfigured), hiddenGeneration ->
+        ) { (state, statisticsOnSurface), audioOnly, (_, voConfigured), hiddenGeneration ->
           val (generation, phase) = state
-          if (presentation == true || (phase != PlaybackPhase.READY && phase != PlaybackPhase.BACKGROUND)) {
+          if (phase != PlaybackPhase.READY && phase != PlaybackPhase.BACKGROUND) {
             return@combine false
           }
-          // A forced video layout can display mpv's OSD without a selected video track.
-          if (presentation == false && statisticsOnSurface) return@combine true
-          // The cover only hides the outgoing frame while an audio load resolves. Once the video
-          // presentation is explicit it must not outlive that load: nothing changes the
-          // generation when a live session is only re-presented, so keeping the generation check
-          // here would leave the black cover over a real video forever.
+          if (statisticsOnSurface) return@combine true
           !audioOnly &&
-            (presentation == false || generation != hiddenGeneration) &&
+            generation != hiddenGeneration &&
             voConfigured == true &&
             PlaybackSession.state.value.currentItem
               ?.isDefinitelyAudioOnly() == false &&
@@ -1869,66 +1718,22 @@ class PlayerActivity :
                 (reader.string("current-tracks/video/image") != "yes" || reader.int("current-tracks/audio/id") == null)
             } == true
         }.distinctUntilChanged().collect { showPlayerOutput ->
-          // Keep the native Surface available to initialize a real video. The cover is above
-          // the Surface but below the player UI and its album art.
           binding.videoPresentationCover.visibility = if (showPlayerOutput) View.INVISIBLE else View.VISIBLE
         }
       }
     }
     lifecycleScope.launch {
       repeatOnLifecycle(Lifecycle.State.STARTED) {
-        combine(viewModel.isAudioOnly, viewModel.playerPresentation) { isAudioOnly, presentation ->
-          !isAudioOnly || presentation == false
-        }.distinctUntilChanged().collect { showSurface ->
-          // mpv uses this Surface for OSD even when there is no video track.
+        viewModel.isAudioOnly.collect { isAudioOnly ->
+          val showSurface = !isAudioOnly
           binding.player.visibility = if (showSurface) View.VISIBLE else View.INVISIBLE
           if (showSurface) binding.player.clipToOutline = false
         }
       }
     }
-    lifecycleScope.launch {
-      repeatOnLifecycle(Lifecycle.State.STARTED) {
-        // The music player and the video player differ in more than their controls. Follow the one
-        // on screen, including a switch between them for the same media.
-        combine(
-          viewModel.playerPresentation,
-          viewModel.isAudioOnly,
-          PlaybackSession.queue.map { it.currentItem?.declaredMediaKind() },
-          PlaybackSession.state.map { it.generation },
-        ) { _, _, _, _ -> isAudioLayoutShown() }.distinctUntilChanged().collect { audioLayout ->
-          val switched = shownAudioLayout != null && shownAudioLayout != audioLayout
-          shownAudioLayout = audioLayout
-          if (audioLayout) {
-            // The music player never holds a video brightness override and keeps its controls up.
-            applyPlaybackBrightnessPolicy(isAudio = true)
-            viewModel.showControls()
-          } else if (switched) {
-            applyPlaybackBrightnessPolicy(isAudio = false)
-          }
-          applySystemBarsForPlayback()
-          if (switched) setOrientation()
-          // Picture-in-Picture belongs to the video layout.
-          if (::pipHelper.isInitialized) pipHelper.updatePictureInPictureParams()
-        }
-      }
-    }
   }
 
-  /**
-   * The music player layout is on screen, rather than the video player layout. The same rule as
-   * PlayerControls, so the window matches the controls even before they are first composed.
-   */
-  private fun isAudioLayoutShown(): Boolean =
-    viewModel.playerPresentation.value
-      ?: when (
-        PlaybackSession.queue.value.currentItem
-          ?.declaredMediaKind()
-      ) {
-        null -> isCurrentMediaKnownAudio()
-        DeclaredPlaybackMediaKind.VIDEO -> false
-        DeclaredPlaybackMediaKind.AUDIO -> true
-        DeclaredPlaybackMediaKind.UNKNOWN -> viewModel.isAudioOnly.value || isCurrentMediaKnownAudio()
-      }
+  private fun isAudioLayoutShown(): Boolean = false
 
   /**
    * Whether this launch should hide the video output behind the black cover. An audio launch
@@ -2269,9 +2074,6 @@ class PlayerActivity :
     if (!MediaPlaybackService.takeAudioOwnershipForDetachedPlayback()) {
       Log.w(TAG, "Could not return audio ownership after pending player handoff")
     }
-    PlayerSheetTransitions.motion?.takeIf { it.destination == PlayerSheetDestination.FULL }?.let {
-      PlayerSheetTransitions.finish(it.id)
-    }
     return true
   }
 
@@ -2507,8 +2309,6 @@ class PlayerActivity :
       super.finish()
       return
     }
-    // finish() already ran and is only waiting for the sheet to reach the mini player.
-    if (finishAfterSheetCollapse) return
     runCatching {
       if (wasInPipMode && !isChangingConfigurations) commitPipDismissal()
 
@@ -2536,92 +2336,11 @@ class PlayerActivity :
       Log.e(TAG, "Error during finish", e)
     }
 
-    val handsOffToMiniPlayer = isBackgroundPlaybackSessionActive && isMiniPlayerEnabled()
-    when {
-      sheetCollapse == SheetCollapse.RUNNING -> finishAfterSheetCollapse = true
-      sheetCollapse == SheetCollapse.ARRIVED -> completeFinish(sheetArrived = true)
-      handsOffToMiniPlayer && startSheetCollapse() -> finishAfterSheetCollapse = true
-      else -> {
-        // Keeps the mini player present even when this media uses the native window animation.
-        if (handsOffToMiniPlayer) {
-          PlayerSheetTransitions.holdCollapsed(
-            PlaybackSession.state.value.currentItem
-              ?.stableId,
-          )
-        }
-        completeFinish(sheetArrived = false)
-      }
-    }
+    completeFinish()
   }
 
-  /**
-   * Starts shrinking this player into the mini player while the playback service takes over.
-   * The morph runs here, where everything is already drawn, so MainActivity only has to appear
-   * once the sheet rests at the mini player; [finish] waits for that before closing the window.
-   */
-  private fun startSheetCollapse(): Boolean {
-    if (sheetCollapse != SheetCollapse.NONE) return true
-    if (!isMiniPlayerEnabled() || isTaskRoot || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return false
-    val started =
-      PlayerSheetTransitions.begin(
-        PlayerSheetDestination.MINI,
-        PlaybackSession.state.value.currentItem
-          ?.stableId,
-      ) { arrived ->
-        sheetCollapse = if (arrived) SheetCollapse.ARRIVED else SheetCollapse.NONE
-        if (finishAfterSheetCollapse) {
-          finishAfterSheetCollapse = false
-          completeFinish(sheetArrived = arrived)
-        }
-      }
-    if (started) {
-      predictivePlayerSheetRestoreJob?.cancel()
-      predictivePlayerSheetDrag = null
-      sheetCollapse = SheetCollapse.RUNNING
-    }
-    return started
-  }
-
-  /** Reopened from the mini player, still showing its hand-off sheet over the live session. */
-  private fun canReturnPendingOpenToMiniPlayer(): Boolean =
-    !mpvInitialized &&
-      reusingPlaybackSessionOnLaunch &&
-      playerControlsComposed &&
-      MediaPlaybackService.isNotificationOwnerReady()
-
-  /**
-   * Back or swipe-down before the reopened player has attached to the live session. The service
-   * still owns playback, so shrink straight back into the mini player instead of closing through
-   * a window animation; onStop returns the session to it via [restorePendingPlayerHandoff].
-   */
-  private fun abandonPendingPlayerOpen(): Boolean {
-    if (mpvInitialized || isFinishing || isDestroyed) return false
-    if (sheetCollapse != SheetCollapse.NONE) return true
-    val returnsToMiniPlayer = canReturnPendingOpenToMiniPlayer()
-    val stillDetached = reusingPlaybackSessionOnLaunch && MediaPlaybackService.isNotificationOwnerReady()
-    // The creation must never take the session over while the sheet is already leaving.
-    playerCreationJob?.cancel()
-    when {
-      returnsToMiniPlayer && startSheetCollapse() -> finishAfterSheetCollapse = true
-      stillDetached -> {
-        PlayerSheetTransitions.holdCollapsed(
-          PlaybackSession.state.value.currentItem
-            ?.stableId,
-        )
-        completeFinish(sheetArrived = false)
-      }
-      else -> finish()
-    }
-    return true
-  }
-
-  /** Swipe-down on the hand-off sheet, before or while the live controls take over. */
-  private fun minimizeFromHandOff(): Boolean =
-    if (mpvInitialized) minimizeToMiniPlayer() else abandonPendingPlayerOpen()
-
-  private fun completeFinish(sheetArrived: Boolean) {
+  private fun completeFinish() {
     if (isFinishing) return
-    if (sheetArrived) PlayerSheetTransitions.motion?.let { PlayerSheetTransitions.holdParked(it.id) }
     if (finishingForPopupPlayer) {
       val exit = if (animatePopupHandoff()) R.anim.popup_full_player_exit else 0
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -2635,17 +2354,6 @@ class PlayerActivity :
       return
     }
     super.finish()
-
-    if (isMiniPlayerEnabled()) {
-      // The window already shows the browser and mini player, so it must vanish without motion.
-      val exitAnimation = if (sheetArrived || PlayerSheetTransitions.reducedMotion) 0 else R.anim.slide_out_down
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-        overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, exitAnimation)
-      } else {
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, exitAnimation)
-      }
-    }
   }
 
   override fun finishAndRemoveTask() {
@@ -2996,8 +2704,7 @@ class PlayerActivity :
           combine(
             viewModel.controlsShown,
             viewModel.isAudioOnly,
-            viewModel.playerPresentation,
-          ) { controlsShown, isAudio, presentation -> Triple(controlsShown, isAudio, presentation) },
+          ) { controlsShown, isAudio -> Pair(controlsShown, isAudio) },
           combine(
             playerPreferences.showSystemStatusBar.changes(),
             playerPreferences.showSystemNavigationBar.changes(),
@@ -3389,11 +3096,6 @@ class PlayerActivity :
       }
       PreparedPlaybackLaunchResult.Missing -> true
       PreparedPlaybackLaunchResult.Stale -> {
-        if (sourceIntent.getBooleanExtra("internal_launch", false) &&
-          sourceIntent.getLongExtra(AudiobookPlayback.EXTRA_BOOK_ID, -1L) > 0
-        ) {
-          return true
-        }
         Log.w(TAG, "Ignoring stale prepared playback launch")
         false
       }
@@ -4426,8 +4128,7 @@ class PlayerActivity :
     }
   }
 
-  /** Audio hands off to the browser's mini player, and so does a video presented as audio. */
-  private fun isMiniPlayerEnabled(): Boolean = isCurrentPlaybackAudio() || isAudioPresentationActive()
+  private fun isMiniPlayerEnabled(): Boolean = false
 
   /**
    * Every start of playback on this screen takes audio focus so other apps pause, including a new
@@ -4441,14 +4142,9 @@ class PlayerActivity :
     if (!requestAudioFocus()) PlaybackSession.setPropertyBoolean("pause", true)
   }
 
-  private fun isAudioPresentationActive(): Boolean = viewModelHostAttached && viewModel.playerPresentation.value == true
+  private fun isAudioPresentationActive(): Boolean = false
 
-  /** Audio, audiobooks, and videos in Video-to-Audio mode always keep playing in the background. */
-  private fun isAudioBackgroundPlayback(): Boolean =
-    PlaybackSession.state.value.currentItem
-      ?.audiobook != null ||
-      isCurrentPlaybackAudio() ||
-      isAudioPresentationActive()
+  private fun isAudioBackgroundPlayback(): Boolean = isCurrentPlaybackAudio()
 
   /** A video keeps playing after Home, an app switch or screen-off with the switch on, or once. */
   private fun isBackgroundPlaybackEnabled(): Boolean =
@@ -5270,11 +4966,7 @@ class PlayerActivity :
     eofHandledGeneration = PlaybackSession.state.value.generation
 
     if (PlaybackSession.handleSleepTimerEndOfSong(PlaybackSession.state.value.generation)) return
-    val isAudiobook =
-      PlaybackSession.state.value.currentItem
-        ?.audiobook != null
-    if (AudiobookPlayback.handleEndOfFile()) return
-    val repeatMode = if (isAudiobook) RepeatMode.OFF else PlaybackSession.queue.value.repeatMode
+    val repeatMode = PlaybackSession.queue.value.repeatMode
     if (repeatMode == RepeatMode.ONE) {
       restartCurrentAtEof()
       return
@@ -5282,8 +4974,7 @@ class PlayerActivity :
 
     val isAudio = viewModel.isAudioOnly.value || isKnownAudioLaunch(intent) || isCurrentMediaKnownAudio()
     val autoplay =
-      isAudiobook ||
-        if (isAudio) playerPreferences.autoplayNextAudio.get() else playerPreferences.autoplayNextVideo.get()
+      if (isAudio) playerPreferences.autoplayNextAudio.get() else playerPreferences.autoplayNextVideo.get()
     val repeatAll = repeatMode == RepeatMode.ALL
 
     if (playlist.size > 1 || PlaybackSession.queue.value.isExplicitQueue) {
@@ -6296,11 +5987,6 @@ class PlayerActivity :
       return LoadedPlaybackState()
     }
 
-    PlaybackSession.state.value.currentItem?.takeIf { it.audiobook != null }?.let { item ->
-      AudiobookPlayback.applyBookSettings(item, loadGeneration)
-      return LoadedPlaybackState(hasState = true)
-    }
-
     return runCatching {
       val state = resolvePlaybackState(identifier, legacyIdentifier)
 
@@ -6460,21 +6146,6 @@ class PlayerActivity :
     loadGeneration: Long,
   ) {
     if (state == null) return
-
-    if (viewModel.isAudioOnly.value || isCurrentMediaKnownAudio()) {
-      // Audio follows its own resume setting instead of the video mode (ask / minimum duration).
-      // An explicit history/FAB resume overrides the kind gate for the launched item (#1204):
-      // plain long-form audio is not an imported audiobook, so the Audiobooks mode alone
-      // would restart it at zero even though the user tapped "Resume".
-      val currentItem = PlaybackSession.state.value.currentItem
-      if (!AudioResumePolicy.resumes(currentItem, forceResume = isExplicitHistoryResume(currentItem))) {
-        return
-      }
-      val savedPosition = state.lastPosition
-      if (!playerPreferences.savePositionOnQuit.get() || savedPosition <= 3) return
-      PlaybackSession.commandForGeneration(loadGeneration, "set", "time-pos", savedPosition.toString())
-      return
-    }
 
     val resumeMode = playerPreferences.resumePlaybackMode.get()
     val hasValidSavedPosition = state.lastPosition > 3
@@ -6778,10 +6449,6 @@ class PlayerActivity :
         isBackgroundPlaybackSessionActive = false
         pendingBackgroundTransition = false
         if (attachToCurrentPlaybackSessionIfRequested(intent)) {
-          if (intent.getBooleanExtra(EXTRA_PLAYER_PRESENTATION_VIDEO, false)) {
-            viewModel.setAudioPlayerPresentation(false)
-            this.intent.removeExtra(EXTRA_PLAYER_PRESENTATION_VIDEO)
-          }
           PlaybackSession.markForeground()
           isReady = PlaybackSession.state.value.phase == PlaybackPhase.READY
           if (isReady && viewModel.isOpeningMedia.value) viewModel.onVideoLoadCompleted()
@@ -6825,7 +6492,6 @@ class PlayerActivity :
     val previouslyLoadedTorrentFileIndex = this.intent.getIntExtra("torrent_file_index", -1)
     val previousItemWasReady = isReady
 
-    viewModel.resetPlayerPresentation()
     setIntent(intent)
     // A new media launch drops the rotation picked for the previous video.
     PlayerOrientationPolicy.manualOrientation = null
@@ -7025,34 +6691,6 @@ class PlayerActivity :
     mediaLoadJob =
       lifecycleScope.launch(mediaLoadDispatcher) {
         try {
-          val bookId = sourceIntent.getLongExtra(AudiobookPlayback.EXTRA_BOOK_ID, -1L)
-          if (sourceIntent.getBooleanExtra("internal_launch", false) &&
-            bookId > 0 &&
-            requestedQueueItem?.audiobook?.bookId != bookId
-          ) {
-            val recovered =
-              AudiobookPlayback.prepareQueue(
-                bookId,
-                sourceIntent.getLongExtra(AudiobookPlayback.EXTRA_TRACK_ID, -1L).takeIf { it > 0 },
-              )
-            val bookItem = recovered.items[recovered.currentIndex]
-            withContext(Dispatchers.Main) {
-              ensureCurrentMediaRequest(requestGeneration)
-              intent.setDataAndType(Uri.parse(bookItem.originalUri), "audio/*")
-              intent
-                .putExtra("internal_launch", true)
-                .putExtra(EXTRA_PREPARED_PLAYBACK_QUEUE, true)
-                .putExtra("playlist_index", recovered.currentIndex)
-              acceptedPreparedPlaybackLaunch = recovered
-              check(restorePreparedPlaybackQueue(intent))
-              currentPlayableUri = bookItem.playableUri
-              fileName = bookItem.title.orEmpty()
-              mediaIdentifier = bookItem.stableId
-              viewModel.refreshPlaylistItems()
-            }
-            issuePlaybackLoad(bookItem, attempt = 0, requestGeneration = requestGeneration)
-            return@launch
-          }
           if (!isTorrentRequest) torrentStreamingEngine.stopStream()
           if (isTorrentRequest && !advancedPreferences.enableP2pStreaming.get()) {
             torrentStreamingEngine.stopStream()
@@ -7323,19 +6961,13 @@ class PlayerActivity :
         ?.also { intent.removeExtra(EXTRA_START_POSITION_SECONDS) }
         ?.let { PlaybackPositionRestoreOverride(positionSeconds = it, paused = false) }
     val effectivePositionOverride =
-      positionRestoreOverride ?: scriptRestore ?: snapshotJump ?: AudiobookPlayback.positionForLoad(item, intent)
+      positionRestoreOverride ?: scriptRestore ?: snapshotJump
     val restoreSavedPosition = playerPreferences.savePositionOnQuit.get()
     val resumeMode = playerPreferences.resumePlaybackMode.get()
-    // Audio has its own resume setting; the video mode (ask, minimum duration) never applies to it.
-    // An explicit history/FAB resume overrides the setting's kind gate for the launched item.
-    val resumeAudio =
-      AudioResumePolicy.resumes(item, forceResume = isExplicitHistoryResume(item))
     // A video that was never played has nothing to restore, so it must not start held paused
     // behind the restore work that runs after FILE_LOADED.
     val savedState =
-      if (effectivePositionOverride == null && restoreSavedPosition &&
-        (!item.isDefinitelyAudioOnly() || resumeAudio)
-      ) {
+      if (effectivePositionOverride == null && restoreSavedPosition) {
         resolvePlaybackState(item.stableId, legacyMediaIdentifier)
       } else {
         null
@@ -7344,7 +6976,7 @@ class PlayerActivity :
     val initialPositionSeconds =
       if (effectivePositionOverride != null) {
         effectivePositionOverride.positionSeconds?.takeIf { it.isFinite() && it > 0.0 }
-      } else if (resumeAudio || resumeMode == ResumePlaybackMode.Always) {
+      } else if (resumeMode == ResumePlaybackMode.Always) {
         savedState
           ?.lastPosition
           ?.takeIf { it > 3 }
@@ -7454,7 +7086,6 @@ class PlayerActivity :
       }
     }
     player.applyStartupStatistics()
-    if (item.audiobook != null) intent.removeExtra(AudiobookPlayback.EXTRA_POSITION_MS)
     if (scriptRestore != null) {
       intent.removeExtra(EXTRA_SCRIPT_RESTORE_MEDIA_ID)
       intent.removeExtra(EXTRA_SCRIPT_RESTORE_POSITION)
@@ -8772,12 +8403,6 @@ class PlayerActivity :
   private fun finishIntoBackgroundPlayback() {
     isBackgroundPlaybackSessionActive = true
     markPlaybackInBackground()
-    if (returnToBrowserAfterMinimize && isTaskRoot) {
-      startActivity(
-        Intent(this, app.gyrolet.mpvrx.MainActivity::class.java)
-          .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-      )
-    }
     isUserFinishing = true
     finish()
   }
@@ -10293,7 +9918,6 @@ class PlayerActivity :
   }
 
   private fun generatePlaylistFromFolder(currentPath: String) {
-    if (intent.hasExtra(AudiobookPlayback.EXTRA_BOOK_ID)) return
     val expectedGeneration = mediaRequestGeneration
     lifecycleScope.launch(Dispatchers.IO) {
       generatePlaylistFromFolderInternal(currentPath, expectedGeneration)
@@ -10598,6 +10222,3 @@ class PlayerActivity :
     private const val STATE_PLAYLIST_ORIGINAL_URI = "player_state_playlist_original_uri"
   }
 }
-
-/** Progress of the player shrinking itself into the mini player before it finishes. */
-private enum class SheetCollapse { NONE, RUNNING, ARRIVED }

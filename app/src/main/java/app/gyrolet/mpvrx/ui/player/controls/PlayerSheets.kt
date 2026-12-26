@@ -48,14 +48,11 @@ import app.gyrolet.mpvrx.ui.player.TrackNode
 import app.gyrolet.mpvrx.ui.player.controls.components.MpvConfigOwnedSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AmbientSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AspectRatioSheet
-import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AudioOutputSheet
-import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AudioPropertiesSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.AudioTracksSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.ChaptersSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.DecodersSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.FrameNavigationSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.MoreSheet
-import app.gyrolet.mpvrx.ui.player.controls.components.sheets.MusicSleepTimerSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.OnlineSubtitleSearchSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.PlaybackBookmarkEditor
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.PlaybackSpeedSheet
@@ -66,7 +63,6 @@ import app.gyrolet.mpvrx.ui.player.controls.components.sheets.SleepTimerSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.SubtitlesSheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.VideoQualitySheet
 import app.gyrolet.mpvrx.ui.player.controls.components.sheets.VideoZoomSheet
-import app.gyrolet.mpvrx.ui.player.controls.components.sheets.VisualizerStyleSheet
 import app.gyrolet.mpvrx.ui.tv.TvDocumentUris
 import app.gyrolet.mpvrx.ui.tv.TvPickerActivity
 import app.gyrolet.mpvrx.utils.device.DeviceFormFactor
@@ -142,17 +138,8 @@ fun PlayerSheets(
 
   when (sheetShown) {
     Sheets.None -> {}
-    Sheets.MusicSleepTimer -> MusicSleepTimerSheet(onDismissRequest)
     Sheets.MediaInfo -> PlaybackMediaInfoSheet(onDismissRequest)
     Sheets.BookmarkEditor -> PlaybackBookmarkEditor(viewModel, { onShowSheet(Sheets.Chapters) }, onDismissRequest)
-    Sheets.AudiobookRewind,
-    Sheets.AudiobookSleepTimer,
-    ->
-      app.gyrolet.mpvrx.ui.player.controls.components.sheets.AudiobookSheet(
-        sheetShown,
-        viewModel::sleepAtCurrentChapterEnd,
-        onDismissRequest,
-      )
     Sheets.SubtitleTracks -> {
       val subtitlesPreferences = koinInject<app.gyrolet.mpvrx.preferences.SubtitlesPreferences>()
       val savedPickerPath = subtitlesPreferences.pickerPath.get()
@@ -689,51 +676,38 @@ fun PlayerSheets(
     }
 
     Sheets.Playlist -> {
-      val playbackState by app.gyrolet.mpvrx.ui.player.PlaybackSession.state
-        .composeCollectAsState()
-      if (playbackState.currentItem?.audiobook != null) {
-        ChaptersSheetWithBookmarks(
-          viewModel = viewModel,
-          chapters = chapters,
-          chapter = chapter,
-          onSeekToChapter = onSeekToChapter,
-          onShowSheet = onShowSheet,
+      // Observe playlist updates
+      val playlist by viewModel.playlistItems.collectAsState()
+      val isAudioOnly by viewModel.isAudioOnly.collectAsState()
+      val playerPreferences = koinInject<app.gyrolet.mpvrx.preferences.PlayerPreferences>()
+      val isPlaylistSwipeActive by viewModel.isPlaylistSwipeActive.collectAsState()
+      val playlistSwipeOffset by viewModel.playlistSwipeOffset.collectAsState()
+
+      val playlistImmutable = remember(playlist) { playlist.toImmutableList() }
+
+      if (playlistImmutable.isNotEmpty()) {
+        val totalCount = playlistImmutable.size
+        val isM3U = viewModel.isPlaylistM3U()
+        PlaylistSheet(
+          playlist = playlistImmutable,
           onDismissRequest = onDismissRequest,
+          onItemClick = { item ->
+            viewModel.playPlaylistItem(item.index)
+          },
+          onReorder = { from, to ->
+            viewModel.reorderPlaylistItem(from, to)
+          },
+          onRemove = { index ->
+            viewModel.removePlaylistItem(index)
+          },
+          totalCount = totalCount,
+          isM3UPlaylist = isM3U,
+          playerPreferences = playerPreferences,
+          isSwipeActive = isPlaylistSwipeActive,
+          swipeOffset = playlistSwipeOffset,
+          isAudioOnly = isAudioOnly,
+          onOpenSleepTimer = null,
         )
-      } else {
-        // Observe playlist updates
-        val playlist by viewModel.playlistItems.collectAsState()
-        val isAudioOnly by viewModel.isAudioOnly.collectAsState()
-        val playerPreferences = koinInject<app.gyrolet.mpvrx.preferences.PlayerPreferences>()
-        val isPlaylistSwipeActive by viewModel.isPlaylistSwipeActive.collectAsState()
-        val playlistSwipeOffset by viewModel.playlistSwipeOffset.collectAsState()
-
-        val playlistImmutable = remember(playlist) { playlist.toImmutableList() }
-
-        if (playlistImmutable.isNotEmpty()) {
-          val totalCount = playlistImmutable.size
-          val isM3U = viewModel.isPlaylistM3U()
-          PlaylistSheet(
-            playlist = playlistImmutable,
-            onDismissRequest = onDismissRequest,
-            onItemClick = { item ->
-              viewModel.playPlaylistItem(item.index)
-            },
-            onReorder = { from, to ->
-              viewModel.reorderPlaylistItem(from, to)
-            },
-            onRemove = { index ->
-              viewModel.removePlaylistItem(index)
-            },
-            totalCount = totalCount,
-            isM3UPlaylist = isM3U,
-            playerPreferences = playerPreferences,
-            isSwipeActive = isPlaylistSwipeActive,
-            swipeOffset = playlistSwipeOffset,
-            isAudioOnly = isAudioOnly,
-            onOpenSleepTimer = if (isAudioOnly) ({ onShowSheet(Sheets.MusicSleepTimer) }) else null,
-          )
-        }
       }
     }
 
@@ -770,64 +744,6 @@ fun PlayerSheets(
         onToneFocusChanged = viewModel::setEqualizerToneFocused,
         onVolumeBoostChanged = viewModel::setEqualizerVolumeBoost,
         onDismissRequest = onDismissRequest,
-      )
-    }
-
-    Sheets.AudioOutput ->
-      AudioOutputSheet(
-        onDismissRequest = onDismissRequest,
-        onOpenAudioInfo = { onShowSheet(Sheets.AudioProperties) },
-      )
-
-    Sheets.AudioProperties ->
-      AudioPropertiesSheet(
-        onDismissRequest = onDismissRequest,
-        onOpenOutput = { onShowSheet(Sheets.AudioOutput) },
-      )
-
-    Sheets.VisualizerStyle -> {
-      val audioPreferences = koinInject<app.gyrolet.mpvrx.preferences.AudioPreferences>()
-      val audioVisualizerStyle by audioPreferences.audioVisualizerStyle.collectAsState()
-      VisualizerStyleSheet(
-        selectedStyle = audioVisualizerStyle,
-        onSelectStyle = { audioPreferences.audioVisualizerStyle.set(it) },
-        onDismissRequest = onDismissRequest,
-      )
-    }
-
-    Sheets.Lyrics -> {
-      app.gyrolet.mpvrx.ui.player.controls.components.sheets.LyricsSheet(
-        viewModel = viewModel,
-        onDismiss = onDismissRequest,
-        onOpenProviderSheet = {
-          viewModel.lyricsProviderSheetOrigin = Sheets.Lyrics
-          onShowSheet(Sheets.LyricsProvider)
-        },
-      )
-    }
-
-    Sheets.LyricsProvider -> {
-      app.gyrolet.mpvrx.ui.player.controls.components.sheets.LyricsProviderSheet(
-        viewModel = viewModel,
-        onDismissRequest = {
-          val origin = viewModel.lyricsProviderSheetOrigin
-          viewModel.lyricsProviderSheetOrigin = Sheets.None
-          onShowSheet(origin)
-        },
-      )
-    }
-
-    Sheets.LyricsTranslate -> {
-      app.gyrolet.mpvrx.ui.player.controls.components.sheets.LyricsTranslateDialog(
-        viewModel = viewModel,
-        onDismiss = onDismissRequest,
-      )
-    }
-
-    Sheets.LyricsEditor -> {
-      app.gyrolet.mpvrx.ui.player.controls.components.sheets.LyricsEditorSheet(
-        viewModel = viewModel,
-        onDismiss = { onShowSheet(viewModel.finishLyricsEditing()) },
       )
     }
 

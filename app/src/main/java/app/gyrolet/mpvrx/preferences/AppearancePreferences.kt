@@ -84,7 +84,6 @@ class AppearancePreferences(
   val liquidGlassEnabled = preferenceStore.getBoolean("liquid_glass_enabled", false)
   val liquidGlassInHdr = preferenceStore.getBoolean("liquid_glass_in_hdr", false)
   val liquidGlassInVideoPlayer = preferenceStore.getBoolean("liquid_glass_in_video_player", true)
-  val liquidGlassInAudioPlayer = preferenceStore.getBoolean("liquid_glass_in_audio_player", true)
   val liquidGlassOpacity = preferenceStore.getFloat("liquid_glass_opacity", 1f)
   val liquidGlassBlur = preferenceStore.getFloat("liquid_glass_blur", 1f)
   val liquidGlassRefractionHeight = preferenceStore.getFloat("liquid_glass_refraction_height", 1f)
@@ -104,7 +103,6 @@ class AppearancePreferences(
   val liquidGlassHighlightWidth = preferenceStore.getFloat("liquid_glass_highlight_width", 1f)
   val liquidGlassHighlightBlur = preferenceStore.getFloat("liquid_glass_highlight_blur", 1f)
   val navigationBarGlow = preferenceStore.getBoolean("navigation_bar_glow", true)
-  val connectedMiniPlayerNavigation = preferenceStore.getBoolean("connected_mini_player_navigation", true)
 
   // Android 11 and older have no RenderEffect blur for the floating bar.
   val legacyNavigationBar =
@@ -143,7 +141,6 @@ class AppearancePreferences(
   // Absolute background level: 0.55 keeps each button's designed tint, 1 is opaque, 0 is clear.
   // A new key, because "player_buttons_opacity" stored a multiplier whose 100% kept buttons translucent.
   val playerButtonsBackgroundOpacity = preferenceStore.getFloat("player_buttons_background_opacity", 0.55f)
-  val showMusicTab = preferenceStore.getBoolean("show_music_tab", true)
   val showProfileTab = preferenceStore.getBoolean("show_profile_tab", true)
   val profileName = preferenceStore.getString("profile_name", "")
   val profileImagePath = preferenceStore.getString("profile_image_path", "")
@@ -167,10 +164,10 @@ class AppearancePreferences(
   val bottomNavigationOrder =
     preferenceStore.getObject(
       key = "bottom_navigation_tab_order",
-      defaultValue = listOf("HOME", "CLOUD", "MUSIC", "NETWORK", "JELLYFIN", "PROFILE"),
+      defaultValue = listOf("HOME", "CLOUD", "NETWORK", "JELLYFIN", "PROFILE"),
       serializer = { order -> order.joinToString(",") },
       deserializer = { stored ->
-        val defaults = listOf("HOME", "CLOUD", "MUSIC", "NETWORK", "JELLYFIN", "PROFILE")
+        val defaults = listOf("HOME", "CLOUD", "NETWORK", "JELLYFIN", "PROFILE")
         val parsed =
           stored
             .split(",")
@@ -228,7 +225,7 @@ class AppearancePreferences(
   val bottomRightControls =
     preferenceStore.getString(
       "bottom_right_controls",
-      "PLAYLIST,ASPECT_RATIO,SWITCH_PLAYER_LAYOUT",
+      "PLAYLIST,ASPECT_RATIO",
     )
 
   val bottomLeftControls =
@@ -240,15 +237,13 @@ class AppearancePreferences(
   val portraitBottomControls =
     preferenceStore.getString(
       "portrait_bottom_controls",
-      "SCREEN_ROTATION,SWITCH_PLAYER_LAYOUT,AUDIO_TRACK,SUBTITLES,PLAYBACK_SPEED,BACKGROUND_PLAYBACK,LOCK_CONTROLS,MORE_OPTIONS",
+      "SCREEN_ROTATION,AUDIO_TRACK,SUBTITLES,PLAYBACK_SPEED,BACKGROUND_PLAYBACK,LOCK_CONTROLS,MORE_OPTIONS",
     )
 
   private val castButtonMigrationComplete =
     preferenceStore.getBoolean("cast_button_migration_complete", false)
   private val clipButtonMigrationComplete =
     preferenceStore.getBoolean("clip_button_migration_complete", false)
-  private val switchPlayerLayoutButtonMigrationComplete =
-    preferenceStore.getBoolean("switch_player_layout_button_migration_complete", false)
 
   init {
     // The advanced Liquid Glass optics rely on modern Android rendering primitives. A restored
@@ -304,25 +299,6 @@ class AppearancePreferences(
         portraitBottomControls.set("${portraitBottomControls.get()},CLIP")
       }
       clipButtonMigrationComplete.set(true)
-    }
-
-    if (!switchPlayerLayoutButtonMigrationComplete.get()) {
-      val switchButton = PlayerButton.SWITCH_PLAYER_LAYOUT
-      val usedButtons = mutableSetOf<PlayerButton>()
-      listOf(topRightControls, bottomRightControls, bottomLeftControls).forEach {
-        parseButtons(it.get(), usedButtons)
-      }
-      if (landscapeLayoutStored && switchButton !in usedButtons) {
-        bottomRightControls.set(
-          listOf(bottomRightControls.get(), switchButton.name).filter(String::isNotBlank).joinToString(","),
-        )
-      }
-      if (portraitLayoutStored && switchButton !in parseButtons(portraitBottomControls.get(), mutableSetOf())) {
-        portraitBottomControls.set(
-          listOf(portraitBottomControls.get(), switchButton.name).filter(String::isNotBlank).joinToString(","),
-        )
-      }
-      switchPlayerLayoutButtonMigrationComplete.set(true)
     }
   }
 
