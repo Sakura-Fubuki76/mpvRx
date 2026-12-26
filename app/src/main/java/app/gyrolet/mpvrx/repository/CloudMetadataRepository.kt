@@ -62,6 +62,7 @@ class CloudMetadataRepository(
   private val storageScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
   private data class StorageScan(val revision: String, val job: kotlinx.coroutines.Job, val directories: CloudDirectoryValidation)
   private val storageScans = java.util.concurrent.ConcurrentHashMap<Long, StorageScan>()
+  private val probeFailureCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
   private val durationRefreshLock = Any()
   private val pendingDurationFolders = mutableMapOf<Long, MutableSet<String>>()
   private val durationRefreshJobs = mutableMapOf<Long, kotlinx.coroutines.Job>()
@@ -354,23 +355,29 @@ class CloudMetadataRepository(
 
   private suspend fun probe(connection: NetworkConnection, file: NetworkFile) {
     val path = NetworkPath.from(file.path).value
+    val failureKey = "${connection.id}|$path|${file.size}|${file.lastModified}"
     val lock = locks[((connection.id.hashCode() * 31 + path.hashCode()) and Int.MAX_VALUE) % locks.size]
     lock.withLock {
       val cached = dao.getVideo(connection.id, path)
       if (cached != null && cached.matches(file) && cached.durationMs > 0 && cached.technicalVersion >= 1) {
+        probeFailureCounts.remove(failureKey)
         if (file.width > 0 || file.height > 0) publish(connection.id, path, file.size, file.lastModified, 0, file.width, file.height, System.currentTimeMillis())
         return
       }
-      // Retry incomplete rows after a bounded cooldown, including across process restarts.
-      if (cached != null && cached.matches(file) && System.currentTimeMillis() - cached.updatedAt < 30_000) return
+      // Retry incomplete rows with exponential backoff (30s -> 1m -> 2m -> ... -> 30m).
+      val failures = probeFailureCounts[failureKey] ?: 1
+      val cooldownMs = (PROBE_BASE_COOLDOWN_MS shl (failures - 1).coerceIn(0, 6)).coerceAtMost(PROBE_MAX_COOLDOWN_MS)
+      if (cached != null && cached.matches(file) && System.currentTimeMillis() - cached.updatedAt < cooldownMs) return
       if (cached != null && !cached.matches(file)) {
+        probeFailureCounts.remove(failureKey)
         publish(connection.id, path, file.size, file.lastModified, 0, 0, 0, 0)
       }
       val proxy = NetworkStreamingProxy.getInstance()
       val streamId = "metadata_${UUID.randomUUID()}"
       try {
         // Proxy owns credential resolution; requests never persist an authenticated URL.
-        val url = proxy.registerStream(streamId, connection, path, file.size, file.mimeType ?: "application/octet-stream")
+        // Disable 8 MiB chunk prefetch for short header/metadata probes.
+        val url = proxy.registerStream(streamId, connection, path, file.size, file.mimeType ?: "application/octet-stream", cacheChunks = false)
         val extension = app.gyrolet.mpvrx.domain.cloud.cloudMediaExtension(file.name)
         val key = app.gyrolet.mpvrx.domain.cloud.cloudMediaKey(connection, path, file.size, file.lastModified)
         var technical: app.gyrolet.mpvrx.domain.cloud.CloudTechnicalMetadata? = null
@@ -383,6 +390,7 @@ class CloudMetadataRepository(
         var height = 0
         if (duration > 0) {
           currentCoroutineContext().ensureActive()
+          probeFailureCounts.remove(failureKey)
           publish(connection.id, path, file.size, file.lastModified, duration, technical?.width ?: file.width, technical?.height ?: file.height, System.currentTimeMillis(), technical)
         } else {
           withTimeoutOrNull(10_000) {
@@ -401,12 +409,15 @@ class CloudMetadataRepository(
             }
           }
           currentCoroutineContext().ensureActive()
+          if (duration > 0) probeFailureCounts.remove(failureKey)
+          else probeFailureCounts.merge(failureKey, 1) { prev, inc -> (prev + inc).coerceAtMost(8) }
           publish(connection.id, path, file.size, file.lastModified, duration, width, height, System.currentTimeMillis(), technical)
         }
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (_: Exception) {
         currentCoroutineContext().ensureActive()
+        probeFailureCounts.merge(failureKey, 1) { prev, inc -> (prev + inc).coerceAtMost(8) }
         publish(connection.id, path, file.size, file.lastModified, 0, 0, 0, System.currentTimeMillis())
       } finally {
         proxy.unregisterStream(streamId)
@@ -469,6 +480,8 @@ class CloudMetadataRepository(
 
   companion object {
     private const val FOLDER_DURATION_COALESCE_MS = 1_500L
+    private const val PROBE_BASE_COOLDOWN_MS = 30_000L
+    private const val PROBE_MAX_COOLDOWN_MS = 30 * 60_000L
 
     internal fun coalesceDurationRefreshFolders(folders: Collection<String>): List<String> {
       val unique = folders.map { NetworkPath.from(it).value }.distinct()

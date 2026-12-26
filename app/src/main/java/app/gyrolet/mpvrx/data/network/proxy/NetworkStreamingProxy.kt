@@ -93,6 +93,7 @@ class NetworkStreamingProxy private constructor() :
     val primaryPath: NetworkPath,
     fileSize: Long,
     val primaryMimeType: String,
+    val cacheChunks: Boolean = true,
   ) {
     // Cache sizes for the primary media and sibling resources (HLS segments, keys, maps, etc.).
     // A seek can otherwise issue repeated serialized size probes before every range request.
@@ -165,6 +166,7 @@ class NetworkStreamingProxy private constructor() :
     filePath: String,
     fileSize: Long = -1L,
     mimeType: String = "video/mp4",
+    cacheChunks: Boolean = true,
   ): String =
     registerStream(
       streamId = streamId,
@@ -172,6 +174,7 @@ class NetworkStreamingProxy private constructor() :
       filePath = filePath,
       fileSize = fileSize,
       mimeType = mimeType,
+      cacheChunks = cacheChunks,
     )
 
   /** Registers a stream by saved connection id without exposing or loading its credentials. */
@@ -182,6 +185,7 @@ class NetworkStreamingProxy private constructor() :
     filePath: String,
     fileSize: Long = -1L,
     mimeType: String = "video/mp4",
+    cacheChunks: Boolean = true,
   ): String {
     require(connectionId > 0L) { "A saved network connection is required for proxy streaming" }
     require(fileSize >= -1L) { "File size must be -1 (unknown) or non-negative" }
@@ -194,6 +198,7 @@ class NetworkStreamingProxy private constructor() :
         primaryPath = path,
         fileSize = fileSize,
         primaryMimeType = sanitizeMimeType(mimeType),
+        cacheChunks = cacheChunks,
       )
 
     streamsByToken[token] = streamInfo
@@ -263,8 +268,10 @@ class NetworkStreamingProxy private constructor() :
     val mimeType = mimeTypeFor(streamInfo, path)
     // ISO readers issue short, bounded byte ranges for sector probes, not only open-ended
     // ranges. Cache those probes as well; keep legacy behavior for ordinary media/HLS.
+    // Short-lived metadata/thumbnail probes opt out via cacheChunks = false so an open-ended
+    // MediaMetadataRetriever read does not trigger an 8 MiB background chunk fill + prefetch.
     val isCacheablePrimaryRange =
-      path == streamInfo.primaryPath && (range.openEnded || streamInfo.isDiscImage)
+      streamInfo.cacheChunks && path == streamInfo.primaryPath && (range.openEnded || streamInfo.isDiscImage)
     val isSeek = !headOnly && !streamInfo.isDiscImage && isCacheablePrimaryRange &&
       streamInfo.noteRangeStart(range.start)
     if (isSeek) {

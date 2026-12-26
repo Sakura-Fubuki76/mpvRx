@@ -36,7 +36,15 @@ class OpenListClient(
   private val tokenStore: OpenListTokenStore? = null,
   private val apiPrefix: String = "",
   private val apiHttp: OkHttpClient = http.newBuilder().callTimeout(45, TimeUnit.SECONDS).build(),
+  private val clockMs: () -> Long = System::currentTimeMillis,
 ) : NetworkClient {
+  private data class CachedFileInfo(
+    val rawUrl: String,
+    val headers: List<Pair<String, String>>,
+    val size: Long?,
+    val fetchedAtMs: Long,
+  )
+  private val fileInfoCache = java.util.concurrent.ConcurrentHashMap<String, CachedFileInfo>()
   private val json = Json { ignoreUnknownKeys = true }
   private val loginMutex = Mutex()
   @Volatile private var token: String? = null
@@ -65,7 +73,7 @@ class OpenListClient(
     connected = true
     return Result.success(Unit)
   }
-  override suspend fun disconnect() { connected = false; token = null }
+  override suspend fun disconnect() { connected = false; token = null; fileInfoCache.clear() }
   override fun isConnected(): Boolean = connected
   override val supportsSearch: Boolean get() = true
 
@@ -127,7 +135,8 @@ class OpenListClient(
   }
 
   override suspend fun getFileSize(path: String): Result<Long> = result {
-    val size = (get(path)["size"] as? JsonPrimitive)?.longOrNull
+    val cachedSize = cachedFileInfo(fullPath(path))?.size
+    val size = cachedSize ?: resolveAndCacheFileInfo(path).size
     require(size != null && size >= 0L) { "OpenList did not provide a valid file size" }
     size
   }
@@ -163,23 +172,59 @@ class OpenListClient(
     Uri.parse(builder.build().toString())
   }
 
+  private fun cachedFileInfo(key: String): CachedFileInfo? =
+    fileInfoCache[key]?.takeIf { clockMs() - it.fetchedAtMs < RAW_URL_CACHE_TTL_MS }
+
+  private suspend fun resolveAndCacheFileInfo(path: String): CachedFileInfo {
+    val key = fullPath(path)
+    val data = get(path)
+    val raw = data.string("raw_url")
+    val headers =
+      (data["header"] as? JsonObject)?.mapNotNull { (name, value) ->
+        if (name.equals("Host", true) || name.equals("Range", true)) {
+          null
+        } else {
+          (value as? JsonPrimitive)?.contentOrNull?.let { name to it }
+        }
+      }.orEmpty()
+    val size = (data["size"] as? JsonPrimitive)?.longOrNull?.takeIf { it >= 0L }
+    val info = CachedFileInfo(raw, headers, size, clockMs())
+    if (fileInfoCache.size >= RAW_URL_CACHE_MAX_ENTRIES) {
+      val now = clockMs()
+      fileInfoCache.entries.removeIf { now - it.value.fetchedAtMs >= RAW_URL_CACHE_TTL_MS }
+      if (fileInfoCache.size >= RAW_URL_CACHE_MAX_ENTRIES) fileInfoCache.clear()
+    }
+    fileInfoCache[key] = info
+    return info
+  }
+
   override suspend fun getFileStream(path: String, offset: Long): Result<InputStream> = result {
     require(offset >= 0)
+    val key = fullPath(path)
     var stream: InputStream? = null
-    // fs/get is deliberately resolved for each new range, so signed URLs can rotate during playback.
+    // Cache fs/get results briefly to avoid an extra API RTT on every range/seek, while
+    // refreshing immediately whenever a signed CDN URL rotates or rejects a cached address.
     repeat(2) { attempt ->
       if (stream != null) return@repeat
-      val data = get(path)
-      val raw = data.string("raw_url")
+      val cached = if (attempt == 0) cachedFileInfo(key)?.takeIf { it.rawUrl.isNotBlank() } else null
+      val usedCache = cached != null
+      val info = cached ?: resolveAndCacheFileInfo(path)
+      val raw = info.rawUrl
       check(raw.startsWith("http://") || raw.startsWith("https://")) { "OpenList did not return a playable address" }
       val request = Request.Builder().url(raw).header("Accept-Encoding", "identity")
-      (data["header"] as? JsonObject)?.forEach { (name, value) ->
-        if (!name.equals("Host", true) && !name.equals("Range", true)) request.header(name, value.jsonPrimitive.content)
-      }
+      info.headers.forEach { (name, value) -> request.header(name, value) }
       if (offset > 0) request.header("Range", "bytes=$offset-")
       val response = openCancellable(http, request.build())
-      if (response.code in setOf(401, 403) && attempt == 0) { response.close(); return@repeat }
-      if (!response.isSuccessful) { response.close(); error("OpenList stream HTTP ${response.code}") }
+      if (attempt == 0 && (response.code in setOf(401, 403, 410) || (usedCache && !response.isSuccessful))) {
+        fileInfoCache.remove(key)
+        response.close()
+        return@repeat
+      }
+      if (!response.isSuccessful) {
+        if (usedCache) fileInfoCache.remove(key)
+        response.close()
+        error("OpenList stream HTTP ${response.code}")
+      }
       if (offset > 0 && (response.code != 206 || response.header("Content-Range")?.substringAfter("bytes ")?.substringBefore('-')?.toLongOrNull() != offset)) {
         response.close(); error("OpenList upstream did not honor the requested range")
       }
@@ -228,6 +273,11 @@ class OpenListClient(
   }
 
   private data class ApiResponse(val code: Int, val data: JsonObject?)
+
+  companion object {
+    internal const val RAW_URL_CACHE_TTL_MS = 3 * 60_000L
+    private const val RAW_URL_CACHE_MAX_ENTRIES = 256
+  }
 
   private suspend fun openCancellable(client: OkHttpClient, request: Request): Response =
     suspendCancellableCoroutine { continuation ->

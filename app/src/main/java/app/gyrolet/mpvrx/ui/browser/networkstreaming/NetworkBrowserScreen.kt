@@ -193,6 +193,8 @@ data class NetworkBrowserScreen(
       onDispose { viewModel.pauseBackgroundWork() }
     }
     val indexResults by viewModel.searchResults.collectAsState()
+    val playbackStates by viewModel.playbackStates.collectAsState()
+    val folderPreviewVideos by viewModel.folderPreviewVideos.collectAsState()
     val files = (indexResults ?: directoryFiles).filterNot { it.isDirectory && it.folderScanComplete && it.videoCount == 0 }
     val connection by viewModel.connection.collectAsState()
     val isCloudLibrary = connection?.protocol in setOf(app.gyrolet.mpvrx.domain.network.NetworkProtocol.WEBDAV, app.gyrolet.mpvrx.domain.network.NetworkProtocol.OPENLIST)
@@ -490,6 +492,8 @@ data class NetworkBrowserScreen(
       } else NetworkBrowserContent(
         files = files,
         connection = connection,
+        playbackStates = playbackStates,
+        folderPreviewVideos = folderPreviewVideos,
         isLoading = isLoading && files.isEmpty(),
         isRefreshing = isRefreshing,
         error = error,
@@ -661,6 +665,8 @@ private fun mediaTypeBadgeFor(
 private fun NetworkBrowserContent(
   files: List<NetworkFile>,
   connection: NetworkConnection?,
+  playbackStates: Map<String, app.gyrolet.mpvrx.database.entities.PlaybackStateEntity>,
+  folderPreviewVideos: Map<String, NetworkFile>,
   isLoading: Boolean,
   isRefreshing: MutableState<Boolean>,
   error: String?,
@@ -857,14 +863,19 @@ private fun NetworkBrowserContent(
               browserSection(spansInfo.spans, folders, folderHeaderText, topPadding = 8.dp, itemSpan = spansInfo.folderSpan) { folder ->
                 NetworkFolderCard(
                   file = folder,
-                  useLibraryStyle = connection?.protocol in setOf(app.gyrolet.mpvrx.domain.network.NetworkProtocol.WEBDAV, app.gyrolet.mpvrx.domain.network.NetworkProtocol.OPENLIST),
+                  useLibraryStyle = isCloudLibrary,
                   connectionId = connection?.id ?: 0,
+                  connection = connection,
+                  previewVideo = folderPreviewVideos[NetworkPath.from(folder.path).value],
+                  useProvidedPreview = isCloudLibrary,
                   onClick = { onFolderClick(folder) },
                   isGridMode = true,
                 )
               }
+              val videoColumns = (spansInfo.spans / spansInfo.videoSpan.coerceAtLeast(1)).coerceAtLeast(1)
               browserSection(spansInfo.spans, videos, null, itemSpan = spansInfo.videoSpan) { video ->
                 connection?.let { conn ->
+                  val playbackKey = app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(conn.id, video.path)
                   NetworkVideoCard(
                     file = video,
                     connection = conn,
@@ -872,10 +883,12 @@ private fun NetworkBrowserContent(
                     onLongClick = onVideoLongClick?.let { handler -> { handler(video) } },
                     isSelected = isVideoSelected(video),
                     selectionNeighbors = mediaSelectionNeighbors(
-                      videoIndices[video.path] ?: -1, videos.size, gridColumns,
+                      videoIndices[video.path] ?: -1, videos.size, videoColumns,
                     ) { neighbor -> isVideoSelected(videos[neighbor]) },
                     isGridMode = true,
                     mediaType = mediaTypeBadgeFor(video, includeImages, isImage = false),
+                    playbackState = playbackStates[playbackKey],
+                    useProvidedPlaybackState = isCloudLibrary,
                   )
                 }
               }
@@ -907,14 +920,18 @@ private fun NetworkBrowserContent(
               browserSection(folders, folderHeaderText, topPadding = 8.dp) { folder ->
                 NetworkFolderCard(
                   file = folder,
-                  useLibraryStyle = connection?.protocol in setOf(app.gyrolet.mpvrx.domain.network.NetworkProtocol.WEBDAV, app.gyrolet.mpvrx.domain.network.NetworkProtocol.OPENLIST),
+                  useLibraryStyle = isCloudLibrary,
                   connectionId = connection?.id ?: 0,
+                  connection = connection,
+                  previewVideo = folderPreviewVideos[NetworkPath.from(folder.path).value],
+                  useProvidedPreview = isCloudLibrary,
                   onClick = { onFolderClick(folder) },
                   isGridMode = false,
                 )
               }
               browserSection(videos, null) { video ->
                 connection?.let { conn ->
+                  val playbackKey = app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(conn.id, video.path)
                   NetworkVideoCard(
                     file = video,
                     connection = conn,
@@ -926,6 +943,8 @@ private fun NetworkBrowserContent(
                     ) { neighbor -> isVideoSelected(videos[neighbor]) },
                     isGridMode = false,
                     mediaType = mediaTypeBadgeFor(video, includeImages, isImage = false),
+                    playbackState = playbackStates[playbackKey],
+                    useProvidedPlaybackState = isCloudLibrary,
                   )
                 }
               }

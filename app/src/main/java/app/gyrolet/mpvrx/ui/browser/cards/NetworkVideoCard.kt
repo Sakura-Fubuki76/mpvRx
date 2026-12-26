@@ -85,6 +85,8 @@ fun NetworkVideoCard(
   episodeLabel: String? = null,
   /** See [VideoCard]: content-sized episode strip tile. */
   episodeTile: Boolean = false,
+  playbackState: app.gyrolet.mpvrx.database.entities.PlaybackStateEntity? = null,
+  useProvidedPlaybackState: Boolean = false,
 ) {
   val appearancePreferences = koinInject<AppearancePreferences>()
   val browserPreferences = koinInject<BrowserPreferences>()
@@ -196,10 +198,16 @@ fun NetworkVideoCard(
   val displayName = titleOverride ?: if (showExtensionField) file.name else file.name.substringBeforeLast('.', file.name)
 
   if (connection.protocol in setOf(app.gyrolet.mpvrx.domain.network.NetworkProtocol.WEBDAV, app.gyrolet.mpvrx.domain.network.NetworkProtocol.OPENLIST)) {
-    val playbackDao = koinInject<app.gyrolet.mpvrx.database.MpvRxDatabase>().videoDataDao()
     val playbackKey = remember(connection.id, file.path) { app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(connection.id, file.path) }
-    val playback by remember(playbackKey) { playbackDao.observeVideoData(playbackKey) }
-      .collectAsState(initial = null)
+    val playback =
+      if (useProvidedPlaybackState) {
+        playbackState
+      } else {
+        val playbackDao = koinInject<app.gyrolet.mpvrx.database.MpvRxDatabase>().videoDataDao()
+        remember(playbackKey) { playbackDao.observeVideoData(playbackKey) }
+          .collectAsState(initial = null)
+          .value
+      }
     val positionMs = (playback?.lastPosition ?: 0).coerceAtLeast(0).toLong() * 1000
     val durationMs = file.durationMs.takeIf { it > 0 } ?: playback?.let { (it.lastPosition.toLong() + it.timeRemaining).coerceAtLeast(0) * 1000 } ?: 0
     val progress = if (durationMs > 0 && positionMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else null

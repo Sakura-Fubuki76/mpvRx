@@ -61,24 +61,95 @@ fun NetworkFolderCard(
   isGridMode: Boolean = false,
   useLibraryStyle: Boolean = false,
   connectionId: Long = 0,
+  connection: app.gyrolet.mpvrx.domain.network.NetworkConnection? = null,
+  previewVideo: NetworkFile? = null,
+  useProvidedPreview: Boolean = false,
   selectionNeighbors: MediaSelectionNeighbors = MediaSelectionNeighbors(),
 ) {
   if (useLibraryStyle) {
     val browser = koinInject<BrowserPreferences>()
     val appearance = koinInject<AppearancePreferences>()
+    val thumbnailRepository = koinInject<app.gyrolet.mpvrx.domain.thumbnail.ThumbnailRepository>()
     val showFolderImages by browser.showFolderThumbnails.collectAsState()
     val showNetworkImages by appearance.showNetworkThumbnails.collectAsState()
     val showCloudImages by appearance.showCloudThumbnails.collectAsState()
-    var preview by remember(connectionId, file.path) { androidx.compose.runtime.mutableStateOf<android.graphics.Bitmap?>(null) }
-    androidx.compose.runtime.LaunchedEffect(connectionId, file.path, showFolderImages, showNetworkImages, showCloudImages, isGridMode) {
-      preview = null
-      if (isGridMode && showFolderImages && (showNetworkImages || showCloudImages)) {
+    val displayPreview = isGridMode && showFolderImages && (showNetworkImages || showCloudImages)
+    val previewKey =
+      remember(connectionId, file.path, previewVideo?.path, previewVideo?.size, previewVideo?.lastModified, displayPreview, useProvidedPreview) {
+        if (!displayPreview) {
+          null
+        } else if (useProvidedPreview) {
+          previewVideo?.let { video ->
+            thumbnailRepository.thumbnailKeyForNetworkPath(
+              path = video.path,
+              widthPx = 480,
+              heightPx = 300,
+              connection = connection,
+              fileSize = video.size,
+              lastModified = video.lastModified,
+            )
+          }
+        } else {
+          "$connectionId|${file.path}"
+        }
+      }
+    var preview by remember(previewKey) {
+      androidx.compose.runtime.mutableStateOf<android.graphics.Bitmap?>(
+        if (displayPreview && useProvidedPreview && previewVideo != null) {
+          thumbnailRepository.peekNetworkThumbnail(
+            path = previewVideo.path,
+            widthPx = 480,
+            heightPx = 300,
+            connection = connection,
+            fileSize = previewVideo.size,
+            lastModified = previewVideo.lastModified,
+          )
+        } else {
+          null
+        },
+      )
+    }
+    androidx.compose.runtime.LaunchedEffect(previewKey, displayPreview) {
+      if (!displayPreview || previewKey == null) {
+        preview = null
+        return@LaunchedEffect
+      }
+      if (useProvidedPreview) {
+        val video = previewVideo ?: return@LaunchedEffect
+        if (preview == null) {
+          preview = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            thumbnailRepository.getThumbnailForNetworkPath(
+              path = video.path,
+              widthPx = 480,
+              heightPx = 300,
+              connection = connection,
+              fileSize = video.size,
+              mimeType = video.mimeType,
+              lastModified = video.lastModified,
+            )
+          }
+        }
+        thumbnailRepository.thumbnailReadyKeys.collect { key ->
+          if (key == previewKey && preview == null) {
+            preview = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+              thumbnailRepository.getThumbnailForNetworkPath(
+                path = video.path,
+                widthPx = 480,
+                heightPx = 300,
+                connection = connection,
+                fileSize = video.size,
+                mimeType = video.mimeType,
+                lastModified = video.lastModified,
+              )
+            }
+          }
+        }
+      } else {
         preview = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           val dao = org.koin.java.KoinJavaComponent.get<app.gyrolet.mpvrx.database.dao.CloudMetadataDao>(app.gyrolet.mpvrx.database.dao.CloudMetadataDao::class.java)
           val video = dao.getDirectory(connectionId, file.path).firstOrNull { !it.isDirectory && it.mimeType?.startsWith("video/") == true }
           video?.let {
-            org.koin.java.KoinJavaComponent.get<app.gyrolet.mpvrx.domain.thumbnail.ThumbnailRepository>(app.gyrolet.mpvrx.domain.thumbnail.ThumbnailRepository::class.java)
-              .getThumbnailForNetworkSource(connectionId, it.path, 480, 300)
+            thumbnailRepository.getThumbnailForNetworkSource(connectionId, it.path, 480, 300)
           }
         }
       }

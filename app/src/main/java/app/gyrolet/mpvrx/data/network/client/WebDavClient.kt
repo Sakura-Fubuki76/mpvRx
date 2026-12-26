@@ -41,6 +41,12 @@ class WebDavClient(
         callTimeout(0, TimeUnit.SECONDS)
       }
     }
+    private val sardineHttpClient by lazy {
+      SharedHttpClient.derive {
+        // Reuse SharedHttpClient's connection pool and dispatcher across WebDAV PROPFIND calls.
+        callTimeout(45, TimeUnit.SECONDS)
+      }
+    }
     private val contentRangePattern = Regex("bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)", RegexOption.IGNORE_CASE)
     private val encodedPathSeparatorPattern = Regex("%(?:2f|5c)", RegexOption.IGNORE_CASE)
   }
@@ -147,7 +153,7 @@ class WebDavClient(
   override suspend fun connect(): Result<Unit> =
     withContext(Dispatchers.IO) {
       try {
-        val candidate = OkHttpSardine()
+        val candidate = OkHttpSardine(sardineHttpClient)
         if (!connection.isAnonymous) {
           candidate.setCredentials(connection.username, connection.password)
         }

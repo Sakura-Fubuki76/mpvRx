@@ -267,6 +267,11 @@ class NetworkRepository(
 
   suspend fun getThumbnailBytes(connection: NetworkConnection, path: String): Result<ByteArray?> = withContext(Dispatchers.IO) {
     try {
+      if (connection.protocol in setOf(NetworkProtocol.WEBDAV, NetworkProtocol.OPENLIST)) {
+        activeClients[connection.id]?.takeIf { it.isConnected() }?.let { active ->
+          return@withContext active.getThumbnailBytes(path)
+        }
+      }
       val client = clientFactory(resolveCredential(dao.getConnectionById(connection.id) ?: connection))
       try { client.getThumbnailBytes(path) } finally { client.disconnect() }
     } catch (cancelled: CancellationException) { throw cancelled }
@@ -276,6 +281,11 @@ class NetworkRepository(
   suspend fun searchFiles(connection: NetworkConnection, path: String, query: String): Result<List<NetworkFile>> =
     withContext(Dispatchers.IO) {
       try {
+        if (connection.protocol in setOf(NetworkProtocol.WEBDAV, NetworkProtocol.OPENLIST)) {
+          activeClients[connection.id]?.takeIf { it.isConnected() }?.let { active ->
+            return@withContext active.searchFiles(path, query)
+          }
+        }
         val resolved = resolveCredential(dao.getConnectionById(connection.id) ?: connection)
         val client = clientFactory(resolved)
         try { client.searchFiles(path, query) } finally { client.disconnect() }

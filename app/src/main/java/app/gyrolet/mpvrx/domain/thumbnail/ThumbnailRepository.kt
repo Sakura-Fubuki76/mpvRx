@@ -1691,6 +1691,7 @@ class ThumbnailRepository(
           filePath = path,
           fileSize = fileSize.coerceAtLeast(-1L),
           mimeType = mimeType ?: NetworkMimeTypes.forFileName(path) ?: "application/octet-stream",
+          cacheChunks = false,
         )
 
       // Index-based extraction downloads only the container index and one frame, while the

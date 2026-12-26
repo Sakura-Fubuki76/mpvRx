@@ -33,4 +33,21 @@ class CloudViewModeTest {
       assertEquals(video, cloudFilesForViewMode(listOf(video), "/anime/season", mode).single())
     }
   }
+
+  @Test fun resolvesDirectAndNestedFolderPreviewVideosWithoutPrefixCollisions() {
+    val below = listOf(
+      file("/series/season1/ep1.mkv"),
+      file("/movies/poster.jpg"),
+      file("/movies/feature.mp4"),
+      file("/movies/extras/bonus.mkv"),
+      file("/series-extra/ep9.mkv"),
+    )
+    val previews = resolveFolderPreviewVideos(
+      folderPaths = listOf("/series", "/movies", "/empty"),
+      filesBelow = below,
+    )
+    assertEquals("/series/season1/ep1.mkv", previews["/series"]?.path)
+    assertEquals("/movies/feature.mp4", previews["/movies"]?.path)
+    assertEquals(null, previews["/empty"])
+  }
 }

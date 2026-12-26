@@ -178,4 +178,55 @@ class OpenListClientTest {
     assertEquals(0, calls)
   }
 
+  @Test fun cachesDirectUrlAcrossSizeAndRangesAndRefreshesOnExpiryOrRejection() = runBlocking {
+    var now = 1_000L
+    var resolves = 0
+    var rejectSign1 = false
+    val client = OpenListClient(
+      connection = connection.copy(isAnonymous = true),
+      http = OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request()
+        if (request.url.host == "example.test") {
+          resolves++
+          Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            .body("""{"code":200,"data":{"size":10,"raw_url":"https://cdn.test/video?sign=$resolves"}}""".toResponseBody()).build()
+        } else {
+          val sign = request.url.queryParameter("sign")
+          if (rejectSign1 && sign == "1") {
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(410).message("Gone")
+              .body("expired".toResponseBody()).build()
+          } else {
+            val range = request.header("Range")
+            if (range != null) {
+              val offset = range.removePrefix("bytes=").substringBefore('-').toLong()
+              Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(206).message("Partial")
+                .header("Content-Range", "bytes $offset-9/10")
+                .body("0123456789".substring(offset.toInt()).toResponseBody()).build()
+            } else {
+              Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("0123456789".toResponseBody()).build()
+            }
+          }
+        }
+      }.build(),
+      clockMs = { now },
+    )
+
+    // Size + initial stream + subsequent ranged seek share one fs/get within TTL.
+    assertEquals(10L, client.getFileSize("/video.mkv").getOrThrow())
+    assertEquals("0123456789", client.getFileStream("/video.mkv", 0).getOrThrow().use { it.readBytes().toString(Charsets.UTF_8) })
+    assertEquals("456789", client.getFileStream("/video.mkv", 4).getOrThrow().use { it.readBytes().toString(Charsets.UTF_8) })
+    assertEquals(1, resolves)
+
+    // When CDN rejects the cached signed URL (410), client evicts cache and resolves once.
+    rejectSign1 = true
+    assertEquals("6789", client.getFileStream("/video.mkv", 6).getOrThrow().use { it.readBytes().toString(Charsets.UTF_8) })
+    assertEquals(2, resolves)
+
+    // After TTL elapses, next request resolves a fresh signed URL.
+    now += OpenListClient.RAW_URL_CACHE_TTL_MS + 1L
+    assertEquals("89", client.getFileStream("/video.mkv", 8).getOrThrow().use { it.readBytes().toString(Charsets.UTF_8) })
+    assertEquals(3, resolves)
+  }
+
 }

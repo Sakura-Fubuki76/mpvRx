@@ -84,6 +84,7 @@ class NetworkBrowserViewModel(
   KoinComponent {
   private val repository: NetworkRepository by inject()
   private val cloudMetadata: app.gyrolet.mpvrx.repository.CloudMetadataRepository by inject()
+  private val database: app.gyrolet.mpvrx.database.MpvRxDatabase by inject()
   private var directoryJob: Job? = null
   private var metadataObserver: Job? = null
   private var metadataProbe: Job? = null
@@ -289,6 +290,55 @@ class NetworkBrowserViewModel(
   private var searchGeneration = 0L
   private val _searchResults = MutableStateFlow<List<NetworkFile>?>(null)
   val searchResults: StateFlow<List<NetworkFile>?> = _searchResults.asStateFlow()
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val playbackStates: StateFlow<Map<String, app.gyrolet.mpvrx.database.entities.PlaybackStateEntity>> =
+    kotlinx.coroutines.flow.combine(_connection, files, _searchResults) { connection, listed, searched ->
+      if (connection?.protocol !in setOf(NetworkProtocol.WEBDAV, NetworkProtocol.OPENLIST)) {
+        emptyList()
+      } else {
+        (searched ?: listed)
+          .asSequence()
+          .filterNot { it.isDirectory }
+          .map { app.gyrolet.mpvrx.ui.player.PlaybackIdentity.forNetwork(connectionId, it.path) }
+          .distinct()
+          .toList()
+      }
+    }.flatMapLatest { keys ->
+      if (keys.isEmpty()) {
+        kotlinx.coroutines.flow.flowOf(emptyMap())
+      } else {
+        val dao = database.videoDataDao()
+        kotlinx.coroutines.flow.combine(keys.chunked(400).map { dao.observeVideoStates(it) }) { batches ->
+          batches.flatMap { it }.associateBy { it.mediaTitle }
+        }
+      }
+    }.flowOn(kotlinx.coroutines.Dispatchers.Default)
+      .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  val folderPreviewVideos: StateFlow<Map<String, NetworkFile>> =
+    kotlinx.coroutines.flow.combine(
+      _connection,
+      files,
+      cloudMetadata.observeFolders(connectionId),
+    ) { connection, listed, _ ->
+      if (connection?.protocol !in setOf(NetworkProtocol.WEBDAV, NetworkProtocol.OPENLIST)) {
+        emptyList()
+      } else {
+        listed.filter { it.isDirectory }.map { NetworkPath.from(it.path).value }.distinct()
+      }
+    }.flatMapLatest { folderPaths ->
+      if (folderPaths.isEmpty()) {
+        kotlinx.coroutines.flow.flowOf(emptyMap())
+      } else {
+        kotlinx.coroutines.flow.flow {
+          val below = cloudMetadata.cachedFilesBelow(connectionId, currentPath)
+          emit(resolveFolderPreviewVideos(folderPaths, below))
+        }
+      }
+    }.flowOn(kotlinx.coroutines.Dispatchers.IO)
+      .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), emptyMap())
   fun searchIndex(query: String, forceRefresh: Boolean = false) {
     val changed = lastSearchQuery != query
     if (!forceRefresh && !changed && searchJob?.isActive == true) return
@@ -610,6 +660,40 @@ internal fun List<NetworkFile>.sortedForNetworkBrowser(
 }
 
 /** Cloud libraries remain video-only; DLNA music is available regardless of the local-audio toggle. */
+internal fun resolveFolderPreviewVideos(
+  folderPaths: List<String>,
+  filesBelow: List<NetworkFile>,
+): Map<String, NetworkFile> {
+  if (folderPaths.isEmpty() || filesBelow.isEmpty()) return emptyMap()
+  val videos =
+    filesBelow.filter { file ->
+      !file.isDirectory && (
+        file.mimeType?.startsWith("video/", ignoreCase = true) == true ||
+          app.gyrolet.mpvrx.domain.cloud.cloudMediaExtension(file.name) in FileTypeUtils.VIDEO_EXTENSIONS
+      )
+    }
+  if (videos.isEmpty()) return emptyMap()
+  val directByParent = LinkedHashMap<String, NetworkFile>()
+  for (video in videos) {
+    val normalized = NetworkPath.from(video.path).value
+    val parent = normalized.substringBeforeLast('/').ifEmpty { "/" }
+    directByParent.putIfAbsent(parent, video)
+  }
+  val result = LinkedHashMap<String, NetworkFile>(folderPaths.size)
+  for (rawFolder in folderPaths) {
+    val folder = NetworkPath.from(rawFolder).value
+    val direct = directByParent[folder]
+    if (direct != null) {
+      result[folder] = direct
+      continue
+    }
+    val prefix = if (folder == "/") "/" else "$folder/"
+    val nested = videos.firstOrNull { NetworkPath.from(it.path).value.startsWith(prefix) }
+    if (nested != null) result[folder] = nested
+  }
+  return result
+}
+
 internal fun networkBrowserIncludesAudio(protocol: NetworkProtocol?, includeAudioBrowser: Boolean): Boolean =
   protocol == NetworkProtocol.DLNA ||
     (includeAudioBrowser && protocol !in setOf(NetworkProtocol.WEBDAV, NetworkProtocol.OPENLIST))
