@@ -10,22 +10,28 @@
 package app.gyrolet.mpvrx.ui.browser.networkstreaming
 
 import app.gyrolet.mpvrx.ui.utils.NavigationBackHandler as BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -38,6 +44,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -54,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -156,6 +164,7 @@ data class NetworkBrowserScreen(
 
     val networkSortType by browserPreferences.networkSortType.collectAsState()
     val networkSortOrder by browserPreferences.networkSortOrder.collectAsState()
+    val cloudViewMode by browserPreferences.cloudViewMode.collectAsState()
     val networkLayoutMode by browserPreferences.networkLayoutMode.collectAsState()
     val manualGridColumnsEnabled by browserPreferences.manualGridColumnsEnabled.collectAsState()
     val videoGridColumnsPortrait by browserPreferences.videoGridColumnsPortrait.collectAsState()
@@ -188,6 +197,31 @@ data class NetworkBrowserScreen(
         viewModel.animeScrollOffset = animeGridState.firstVisibleItemScrollOffset
       }
     }
+    val browserListState = rememberLazyListState(viewModel.browserListScrollIndex, viewModel.browserListScrollOffset)
+    val browserGridState = rememberLazyGridState(viewModel.browserGridScrollIndex, viewModel.browserGridScrollOffset)
+    LaunchedEffect(viewModel, browserListState) {
+      snapshotFlow { browserListState.firstVisibleItemIndex to browserListState.firstVisibleItemScrollOffset }
+        .collect { (index, offset) ->
+          viewModel.browserListScrollIndex = index
+          viewModel.browserListScrollOffset = offset
+        }
+    }
+    LaunchedEffect(viewModel, browserGridState) {
+      snapshotFlow { browserGridState.firstVisibleItemIndex to browserGridState.firstVisibleItemScrollOffset }
+        .collect { (index, offset) ->
+          viewModel.browserGridScrollIndex = index
+          viewModel.browserGridScrollOffset = offset
+        }
+    }
+    var lastCloudViewMode by remember { mutableStateOf(cloudViewMode) }
+    LaunchedEffect(cloudViewMode) {
+      if (cloudViewMode != lastCloudViewMode) {
+        lastCloudViewMode = cloudViewMode
+        viewModel.resetBrowserScroll()
+        browserListState.scrollToItem(0)
+        browserGridState.scrollToItem(0)
+      }
+    }
     val directoryFiles by viewModel.files.collectAsState()
     androidx.compose.runtime.DisposableEffect(viewModel) {
       onDispose { viewModel.pauseBackgroundWork() }
@@ -195,6 +229,7 @@ data class NetworkBrowserScreen(
     val indexResults by viewModel.searchResults.collectAsState()
     val playbackStates by viewModel.playbackStates.collectAsState()
     val folderPreviewVideos by viewModel.folderPreviewVideos.collectAsState()
+    val isScanningStorage by viewModel.isScanningStorage.collectAsState()
     val files = (indexResults ?: directoryFiles).filterNot { it.isDirectory && it.folderScanComplete && it.videoCount == 0 }
     val connection by viewModel.connection.collectAsState()
     val isCloudLibrary = connection?.protocol in setOf(app.gyrolet.mpvrx.domain.network.NetworkProtocol.WEBDAV, app.gyrolet.mpvrx.domain.network.NetworkProtocol.OPENLIST)
@@ -489,74 +524,90 @@ data class NetworkBrowserScreen(
           bottomContentPadding = padding.calculateBottomPadding(),
           onOpenDetails = { key, directory, title -> backstack.navigateTo(AnimeDetailsScreen(connectionId, connectionName, key, directory, title)) },
         )
-      } else NetworkBrowserContent(
-        files = files,
-        connection = connection,
-        playbackStates = playbackStates,
-        folderPreviewVideos = folderPreviewVideos,
-        isLoading = isLoading && files.isEmpty(),
-        isRefreshing = isRefreshing,
-        error = error,
-        networkSortType = networkSortType,
-        networkSortOrder = networkSortOrder,
-        networkLayoutMode = effectiveLayout,
-        manualGridColumnsEnabled = manualGridColumnsEnabled,
-        videoGridColumnsPortrait = videoGridColumnsPortrait,
-        videoGridColumnsLandscape = videoGridColumnsLandscape,
-        // Upstream added the manual-grid columns; the picker keeps overriding include-audio.
-        includeAudio = targetPlaylistIsAudio ?: showAudio,
-        searchQuery = if (indexResults != null) "" else searchQuery,
-        bottomClearance = if (hasBottomAction) 0.dp else LocalNavigationBarHeight.current,
+      } else Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+        NetworkBrowserContent(
+          files = files,
+          connection = connection,
+          playbackStates = playbackStates,
+          folderPreviewVideos = folderPreviewVideos,
+          listState = browserListState,
+          gridState = browserGridState,
+          isLoading = isLoading && files.isEmpty(),
+          isRefreshing = isRefreshing,
+          error = error,
+          networkSortType = networkSortType,
+          networkSortOrder = networkSortOrder,
+          networkLayoutMode = effectiveLayout,
+          manualGridColumnsEnabled = manualGridColumnsEnabled,
+          videoGridColumnsPortrait = videoGridColumnsPortrait,
+          videoGridColumnsLandscape = videoGridColumnsLandscape,
+          // Upstream added the manual-grid columns; the picker keeps overriding include-audio.
+          includeAudio = targetPlaylistIsAudio ?: showAudio,
+          searchQuery = if (indexResults != null) "" else searchQuery,
+          bottomClearance = if (hasBottomAction) 0.dp else LocalNavigationBarHeight.current,
           onRefresh = { viewModel.refreshFiles() },
-        preserveServerOrder = orderedDlnaFolder,
-        onFolderClick = { folder ->
-          backstack.navigateTo(
-            NetworkBrowserScreen(
-              connectionId = connectionId,
-              connectionName = connectionName,
-              currentPath = folder.path,
-              showAnimeLibrary = showAnimeLibrary,
-              currentFolderName = folder.name,
-              targetPlaylistId = targetPlaylistId,
-              targetPlaylistIsAudio = targetPlaylistIsAudio,
-            ),
-          )
-        },
-        onVideoClick = { video ->
-          if (isPickerMode || selectionManager.isInSelectionMode) {
-            if (video.path in selectablePaths) selectionManager.toggleFromUser(video)
-          } else {
-            viewModel.openMedia(video)
-          }
-        },
-        onVideoLongClick = { video ->
-          // Playlist files are listed here but cannot be added to a playlist, so they must not
-          // open selection mode either.
-          if (video.path in selectablePaths) selectionManager.handleLongClick(video)
-        },
-        isVideoSelected = { video -> selectionManager.isSelected(video) },
-        includeImages = includeImagesInBrowser && !isCloudLibrary,
-        onImageClick = { image, visibleImages ->
-          val index = visibleImages.indexOfFirst { it.path == image.path }
-          if (index >= 0) {
+          preserveServerOrder = orderedDlnaFolder,
+          onFolderClick = { folder ->
             backstack.navigateTo(
-              ImageViewerScreen(
+              NetworkBrowserScreen(
                 connectionId = connectionId,
-                folderPath = currentPath,
-                items = visibleImages.map {
-                  ImageViewerItem(
-                    path = it.path,
-                    name = it.name,
-                    lastModified = it.lastModified,
-                  )
-                },
-                initialIndex = index,
+                connectionName = connectionName,
+                currentPath = folder.path,
+                showAnimeLibrary = showAnimeLibrary,
+                currentFolderName = folder.name,
+                targetPlaylistId = targetPlaylistId,
+                targetPlaylistIsAudio = targetPlaylistIsAudio,
               ),
             )
-          }
-        },
-        modifier = Modifier.padding(padding),
-      )
+          },
+          onVideoClick = { video ->
+            if (isPickerMode || selectionManager.isInSelectionMode) {
+              if (video.path in selectablePaths) selectionManager.toggleFromUser(video)
+            } else {
+              viewModel.openMedia(video)
+            }
+          },
+          onVideoLongClick = { video ->
+            // Playlist files are listed here but cannot be added to a playlist, so they must not
+            // open selection mode either.
+            if (video.path in selectablePaths) selectionManager.handleLongClick(video)
+          },
+          isVideoSelected = { video -> selectionManager.isSelected(video) },
+          includeImages = includeImagesInBrowser && !isCloudLibrary,
+          onImageClick = { image, visibleImages ->
+            val index = visibleImages.indexOfFirst { it.path == image.path }
+            if (index >= 0) {
+              backstack.navigateTo(
+                ImageViewerScreen(
+                  connectionId = connectionId,
+                  folderPath = currentPath,
+                  items = visibleImages.map {
+                    ImageViewerItem(
+                      path = it.path,
+                      name = it.name,
+                      lastModified = it.lastModified,
+                    )
+                  },
+                  initialIndex = index,
+                ),
+              )
+            }
+          },
+          modifier = Modifier.fillMaxSize(),
+        )
+        androidx.compose.animation.AnimatedVisibility(
+          visible = isCloudLibrary && isScanningStorage && !(isLoading && files.isEmpty()),
+          enter = fadeIn(tween(180)),
+          exit = fadeOut(tween(240)),
+          modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+        ) {
+          LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().height(2.5.dp),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = Color.Transparent,
+          )
+        }
+      }
 
       if (!isPickerMode) {
         AddToPlaylistDialog(
@@ -667,6 +718,8 @@ private fun NetworkBrowserContent(
   connection: NetworkConnection?,
   playbackStates: Map<String, app.gyrolet.mpvrx.database.entities.PlaybackStateEntity>,
   folderPreviewVideos: Map<String, NetworkFile>,
+  listState: LazyListState,
+  gridState: LazyGridState,
   isLoading: Boolean,
   isRefreshing: MutableState<Boolean>,
   error: String?,
@@ -815,8 +868,6 @@ private fun NetworkBrowserContent(
         maxWidth = configuration.screenWidthDp.dp, isGridMode = isGrid,
       ) else app.gyrolet.mpvrx.ui.utils.ResponsiveGridSpans(gridColumns, 1, 1)
 
-      val listState = rememberLazyListState()
-      val gridState = rememberLazyGridState()
       val hasEnoughItems = (folders.size + videos.size + images.size) > SCROLLBAR_MIN_ITEM_COUNT
 
       val scrollbarAlpha by androidx.compose.animation.core.animateFloatAsState(

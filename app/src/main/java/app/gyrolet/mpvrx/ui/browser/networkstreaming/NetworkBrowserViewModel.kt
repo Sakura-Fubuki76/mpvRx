@@ -118,6 +118,10 @@ class NetworkBrowserViewModel(
 
   private val _isLoading = MutableStateFlow(false)
   val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+  val isScanningStorage: StateFlow<Boolean> =
+    cloudMetadata.scanningConnections
+      .map { connectionId in it }
+      .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5_000), false)
   private val _refreshingAnime = MutableStateFlow(false)
   val refreshingAnime = _refreshingAnime.asStateFlow()
 
@@ -155,6 +159,17 @@ class NetworkBrowserViewModel(
 
   var animeScrollIndex: Int = 0
   var animeScrollOffset: Int = 0
+  var browserListScrollIndex: Int = 0
+  var browserListScrollOffset: Int = 0
+  var browserGridScrollIndex: Int = 0
+  var browserGridScrollOffset: Int = 0
+
+  fun resetBrowserScroll() {
+    browserListScrollIndex = 0
+    browserListScrollOffset = 0
+    browserGridScrollIndex = 0
+    browserGridScrollOffset = 0
+  }
 
   suspend fun refreshFiles() {
     loadFiles(forceStorageScan = true)

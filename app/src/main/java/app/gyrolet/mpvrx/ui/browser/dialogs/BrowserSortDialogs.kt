@@ -1486,7 +1486,7 @@ internal fun treeBrowserFields(layoutMode: MediaLayoutMode, cloud: Boolean = fal
   return buildList {
         add(
           VisibilityToggle(
-            label = "Video Thumbnails",
+            label = stringResource(R.string.ui_video_thumbnails),
             checked = showVideoThumbnails && (!cloud || anime || showNetworkThumbnails || showCloudThumbnails),
             onCheckedChange = { (fields?.showVideoThumbnails ?: browserPreferences.showVideoThumbnails).set(it); if (cloud && !anime) appearancePreferences.showCloudThumbnails.set(it) },
           ),
@@ -1500,28 +1500,28 @@ internal fun treeBrowserFields(layoutMode: MediaLayoutMode, cloud: Boolean = fal
         )
         add(
           VisibilityToggle(
-            label = "Full Name",
+            label = stringResource(R.string.ui_full_name),
             checked = unlimitedNameLines,
             onCheckedChange = { (fields?.unlimitedNameLines ?: appearancePreferences.unlimitedNameLines).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Extension",
+            label = stringResource(R.string.ui_extension),
             checked = showExtensionField,
             onCheckedChange = { (fields?.showExtensionField ?: browserPreferences.showExtensionField).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Duration",
+            label = stringResource(R.string.ui_duration),
             checked = showDurationField,
             onCheckedChange = { (fields?.showDurationField ?: browserPreferences.showDurationField).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Path",
+            label = stringResource(R.string.ui_path),
             checked = showFolderPath,
             onCheckedChange = { (fields?.showFolderPath ?: browserPreferences.showFolderPath).set(it) },
             enabled = anime || layoutMode == MediaLayoutMode.LIST,
@@ -1529,14 +1529,14 @@ internal fun treeBrowserFields(layoutMode: MediaLayoutMode, cloud: Boolean = fal
         )
         add(
           VisibilityToggle(
-            label = "Total Media",
+            label = stringResource(R.string.ui_total_media),
             checked = showTotalVideosChip,
             onCheckedChange = { (fields?.showTotalVideosChip ?: browserPreferences.showTotalVideosChip).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Folder Size",
+            label = stringResource(R.string.ui_folder_size),
             checked = showTotalSizeChip,
             onCheckedChange = { (fields?.showTotalSizeChip ?: browserPreferences.showTotalSizeChip).set(it) },
             enabled = anime || layoutMode == MediaLayoutMode.LIST,
@@ -1544,65 +1544,63 @@ internal fun treeBrowserFields(layoutMode: MediaLayoutMode, cloud: Boolean = fal
         )
         add(
           VisibilityToggle(
-            label = "Total Duration",
+            label = stringResource(R.string.ui_total_duration),
             checked = showTotalDurationChip,
-            onCheckedChange = { browserPreferences.showTotalDurationChip.set(it) },
+            onCheckedChange = { (fields?.showTotalDurationChip ?: browserPreferences.showTotalDurationChip).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Date",
+            label = stringResource(R.string.ui_date),
             checked = showDateChip,
-            onCheckedChange = { browserPreferences.showDateChip.set(it) },
+            onCheckedChange = { (fields?.showDateChip ?: browserPreferences.showDateChip).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Size",
+            label = stringResource(R.string.update_size),
             checked = showSizeChip,
             onCheckedChange = { (fields?.showSizeChip ?: browserPreferences.showSizeChip).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Resolution",
+            label = stringResource(R.string.ui_resolution),
             checked = showResolutionChip,
             onCheckedChange = { (fields?.showResolutionChip ?: browserPreferences.showResolutionChip).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Framerate",
+            label = stringResource(R.string.ui_framerate),
             checked = showFramerateInResolution,
             onCheckedChange = { (fields?.showFramerateInResolution ?: browserPreferences.showFramerateInResolution).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Codec support",
+            label = stringResource(R.string.ui_codec_support),
             checked = showCodecSupportIndicator,
             onCheckedChange = { (fields?.showCodecSupportIndicator ?: browserPreferences.showCodecSupportIndicator).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Subtitle",
+            label = stringResource(R.string.ui_subtitle_indicator),
             checked = showSubtitleIndicator,
             onCheckedChange = { (fields?.showSubtitleIndicator ?: browserPreferences.showSubtitleIndicator).set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Progress Bar",
+            label = stringResource(R.string.ui_progress_bar),
             checked = showProgressBar,
             onCheckedChange = { (fields?.showProgressBar ?: browserPreferences.showProgressBar).set(it) },
           ),
         )
-        add(VisibilityToggle("Total Duration", showTotalDurationChip, (fields?.showTotalDurationChip ?: browserPreferences.showTotalDurationChip)::set))
-        add(VisibilityToggle("Date", showDateChip, (fields?.showDateChip ?: browserPreferences.showDateChip)::set))
         if (layoutMode == MediaLayoutMode.GRID) {
-          add(VisibilityToggle("Folder Thumbnails", showFolderThumbnails, posterPreference::set))
-          add(VisibilityToggle("Center Titles", centerGridTitles, (fields?.centerGridTitles ?: browserPreferences.centerGridTitles)::set))
+          add(VisibilityToggle(stringResource(R.string.ui_folder_thumbnails), showFolderThumbnails, posterPreference::set))
+          add(VisibilityToggle(stringResource(R.string.ui_center_titles), centerGridTitles, (fields?.centerGridTitles ?: browserPreferences.centerGridTitles)::set))
         }
       }
 }
@@ -1653,9 +1651,13 @@ fun NetworkSortDialog(
   val folderMinWidth = if (isTelevision) 160.dp else 90.dp
   val dynamicFolderColumns = (usableWidth / folderMinWidth).toInt().coerceAtLeast(1)
   val maxFolderColumns = maxOf(dynamicFolderColumns + 3, (usableWidth / 70.dp).toInt()).coerceAtLeast(1)
+  val orientationLabel =
+    stringResource(
+      if (isLandscape) R.string.pref_player_orientation_landscape else R.string.pref_player_orientation_portrait,
+    )
   val folderPref = if (isLandscape) folderGridColumnsLandscape else folderGridColumnsPortrait
   val folderGridColumnSelector = if (isCloudLibrary && networkLayoutMode == MediaLayoutMode.GRID && manualGridColumnsEnabled && maxFolderColumns > 1) {
-    GridColumnSelector("Folder (${if (isLandscape) "Landscape" else "Portrait"})",
+    GridColumnSelector(stringResource(R.string.browser_grid_orientation, stringResource(R.string.ui_folder), orientationLabel),
       (folderPref.takeIf { it > 0 } ?: dynamicFolderColumns).coerceIn(1, maxFolderColumns),
       { if (isLandscape) browserPreferences.folderGridColumnsLandscape.set(it) else browserPreferences.folderGridColumnsPortrait.set(it) },
       1f..maxFolderColumns.toFloat(), maxFolderColumns - 2)
@@ -1667,7 +1669,12 @@ fun NetworkSortDialog(
   val videoGridColumnSelector =
     if (networkLayoutMode == MediaLayoutMode.GRID && manualGridColumnsEnabled) {
       GridColumnSelector(
-        label = "${if (isCloudLibrary) "Video" else "Grid Columns"} (${if (isLandscape) "Landscape" else "Portrait"})",
+        label =
+          stringResource(
+            R.string.browser_grid_orientation,
+            stringResource(if (isCloudLibrary) R.string.ui_videos else R.string.ui_grid_columns),
+            orientationLabel,
+          ),
         currentValue = videoGridColumns.coerceIn(1, maxVideoColumns),
         onValueChange = {
           if (isLandscape) {
@@ -1683,13 +1690,29 @@ fun NetworkSortDialog(
       null
     }
 
+  val titleLabel = stringResource(R.string.ui_title)
+  val dateLabel = stringResource(R.string.ui_date)
+  val sizeLabel = stringResource(R.string.update_size)
+  val oldestLabel = stringResource(R.string.ui_oldest)
+  val newestLabel = stringResource(R.string.ui_newest)
+  val smallestLabel = stringResource(R.string.ui_smallest)
+  val largestLabel = stringResource(R.string.ui_largest)
+  val ascLabel = stringResource(R.string.ui_asc)
+  val descLabel = stringResource(R.string.ui_desc)
+  val sortTypeLabels =
+    mapOf(
+      NetworkSortType.Title to titleLabel,
+      NetworkSortType.Date to dateLabel,
+      NetworkSortType.Size to sizeLabel,
+    )
+
   SortDialog(
     isOpen = isOpen,
     onDismiss = onDismiss,
     title = stringResource(R.string.sort_view_options),
-    sortType = networkSortType.displayName,
-    onSortTypeChange = { typeName ->
-      NetworkSortType.entries.find { it.displayName == typeName }?.let {
+    sortType = sortTypeLabels[networkSortType] ?: titleLabel,
+    onSortTypeChange = { typeLabel ->
+      sortTypeLabels.entries.find { it.value == typeLabel }?.key?.let {
         browserPreferences.networkSortType.set(it)
       }
     },
@@ -1699,12 +1722,7 @@ fun NetworkSortDialog(
         if (isAsc) SortOrder.Ascending else SortOrder.Descending,
       )
     },
-    types =
-      listOf(
-        NetworkSortType.Title.displayName,
-        NetworkSortType.Date.displayName,
-        NetworkSortType.Size.displayName,
-      ),
+    types = listOf(titleLabel, dateLabel, sizeLabel),
     icons =
       listOf(
         Icons.RoundedFilled.Title,
@@ -1713,27 +1731,27 @@ fun NetworkSortDialog(
       ),
     getLabelForType = { type, _ ->
       when (type) {
-        NetworkSortType.Title.displayName -> Pair("A-Z", "Z-A")
-        NetworkSortType.Date.displayName -> Pair("Oldest", "Newest")
-        NetworkSortType.Size.displayName -> Pair("Smallest", "Largest")
-        else -> Pair("Asc", "Desc")
+        titleLabel -> Pair("A-Z", "Z-A")
+        dateLabel -> Pair(oldestLabel, newestLabel)
+        sizeLabel -> Pair(smallestLabel, largestLabel)
+        else -> Pair(ascLabel, descLabel)
       }
     },
     showSortOptions = showSortOptions,
-    viewModeSelector = if (isCloudLibrary) MultiViewModeSelector("View Mode", listOf(
-      ViewModeOption("Folder", Icons.RoundedFilled.ViewModule, cloudViewMode == FolderViewMode.AlbumView,
+    viewModeSelector = if (isCloudLibrary) MultiViewModeSelector(stringResource(R.string.ui_view_mode), listOf(
+      ViewModeOption(stringResource(R.string.ui_folder), Icons.RoundedFilled.ViewModule, cloudViewMode == FolderViewMode.AlbumView,
         { browserPreferences.cloudViewMode.set(FolderViewMode.AlbumView) }),
-      ViewModeOption("Tree", Icons.RoundedFilled.AccountTree, cloudViewMode == FolderViewMode.FileManager,
+      ViewModeOption(stringResource(R.string.ui_tree), Icons.RoundedFilled.AccountTree, cloudViewMode == FolderViewMode.FileManager,
         { browserPreferences.cloudViewMode.set(FolderViewMode.FileManager) }),
-      ViewModeOption("Library", Icons.RoundedFilled.VideoLibrary, cloudViewMode == FolderViewMode.MediaLibrary,
+      ViewModeOption(stringResource(R.string.ui_library), Icons.RoundedFilled.VideoLibrary, cloudViewMode == FolderViewMode.MediaLibrary,
         { browserPreferences.cloudViewMode.set(FolderViewMode.MediaLibrary) }),
     )) else null,
     enableViewModeOptions = isCloudLibrary,
     layoutModeSelector =
       ViewModeSelector(
-        label = "Layout",
-        firstOptionLabel = "List",
-        secondOptionLabel = "Grid",
+        label = stringResource(R.string.playlist_layout),
+        firstOptionLabel = stringResource(R.string.playlist_view_list),
+        secondOptionLabel = stringResource(R.string.playlist_view_grid),
         firstOptionIcon = Icons.RoundedFilled.ViewList,
         secondOptionIcon = Icons.RoundedFilled.GridView,
         isFirstOptionSelected = networkLayoutMode == MediaLayoutMode.LIST,
@@ -1749,13 +1767,13 @@ fun NetworkSortDialog(
     mediaTypeToggles = if (isCloudLibrary) emptyList() else
       listOf(
         VisibilityToggle(
-          label = "Videos",
+          label = stringResource(R.string.ui_videos),
           checked = true,
           onCheckedChange = { },
           enabled = false,
         ),
         VisibilityToggle(
-          label = "Images",
+          label = stringResource(R.string.ui_images),
           checked = includeImages,
           onCheckedChange = { browserPreferences.includeImagesInBrowser.set(it) },
         ),
@@ -1764,7 +1782,7 @@ fun NetworkSortDialog(
       buildList {
         add(
           VisibilityToggle(
-            label = "Thumbnails",
+            label = stringResource(R.string.ui_thumbnail),
             checked = showVideoThumbnails && showNetworkThumbnails,
             onCheckedChange = {
               browserPreferences.showVideoThumbnails.set(it)
@@ -1774,28 +1792,28 @@ fun NetworkSortDialog(
         )
         add(
           VisibilityToggle(
-            label = "Full Name",
+            label = stringResource(R.string.ui_full_name),
             checked = unlimitedNameLines,
             onCheckedChange = { appearancePreferences.unlimitedNameLines.set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Extension",
+            label = stringResource(R.string.ui_extension),
             checked = showExtensionField,
             onCheckedChange = { browserPreferences.showExtensionField.set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Size",
+            label = stringResource(R.string.update_size),
             checked = showSizeChip,
             onCheckedChange = { browserPreferences.showSizeChip.set(it) },
           ),
         )
         add(
           VisibilityToggle(
-            label = "Date",
+            label = stringResource(R.string.ui_date),
             checked = showDateChip,
             onCheckedChange = { browserPreferences.showDateChip.set(it) },
           ),
@@ -1803,7 +1821,7 @@ fun NetworkSortDialog(
         if (networkLayoutMode == MediaLayoutMode.GRID) {
           add(
             VisibilityToggle(
-              label = "Center Titles",
+              label = stringResource(R.string.ui_center_titles),
               checked = centerGridTitles,
               onCheckedChange = { browserPreferences.centerGridTitles.set(it) },
             ),
@@ -1812,7 +1830,7 @@ fun NetworkSortDialog(
       },
     manualGridToggle =
       VisibilityToggle(
-        label = "Manual Grid",
+        label = stringResource(R.string.ui_manual_grid),
         checked = manualGridColumnsEnabled,
         onCheckedChange = { enabled ->
           if (enabled) {
