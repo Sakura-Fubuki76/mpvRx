@@ -51,7 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -162,7 +161,7 @@ private object CloudCardBackdropCache {
           .filter(String::isNotBlank)
           .distinct()
       for (url in urls) {
-        val bitmap = RemoteImageLoader.loadCachedOnly(context, url, maxDimensionPx = 512)
+        val bitmap = RemoteImageLoader.loadCachedOnly(context, url, maxDimensionPx = 800)
         if (bitmap != null && !bitmap.isRecycled) return bitmap
       }
     }
@@ -717,10 +716,8 @@ private fun CloudStorageCard(
             Modifier
               .matchParentSize()
               .graphicsLayer {
-                scaleX = 1.03f
-                scaleY = 1.03f
                 alpha = backdropAlpha.value
-              }.blur(2.dp),
+              },
         )
         Box(
           modifier =
