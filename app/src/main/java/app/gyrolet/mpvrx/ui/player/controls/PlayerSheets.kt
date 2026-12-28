@@ -48,6 +48,7 @@ import app.gyrolet.mpvrx.ui.browser.dialogs.subtitlePickerExtensions
 import app.gyrolet.mpvrx.ui.components.AppToast as Toast
 import app.gyrolet.mpvrx.ui.mediainfo.PlaybackMediaInfoSheet
 import app.gyrolet.mpvrx.ui.player.Decoder
+import app.gyrolet.mpvrx.ui.player.MediaCodecEmbed
 import app.gyrolet.mpvrx.ui.player.Panels
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.PlayerViewModel
@@ -649,7 +650,8 @@ private fun PlayerSheetContent(
         onEnterEqualizerSheet = { onShowSheet(Sheets.Equalizer) },
         anime4KUiState = anime4KUiState,
         onAnime4KModeSelected = viewModel::selectAnime4KMode,
-        filtersEnabled = MpvConfigOverride.VIDEO_FILTERS.optionNames.any { it !in configOwnedOptions },
+        filtersEnabled = !MediaCodecEmbed.isActiveForControls() &&
+          MpvConfigOverride.VIDEO_FILTERS.optionNames.any { it !in configOwnedOptions },
         equalizerEnabled = "af" !in configOwnedOptions,
         anime4KEnabled = MpvConfigControlledFeatures.ANIME4K.none(configOwnedOptions::contains),
         showStatistics = statisticsAvailable,
@@ -716,7 +718,11 @@ private fun PlayerSheetContent(
           }
         }
 
+      val dynamicCrop by playerPreferences.dynamicCrop.collectAsState()
       AspectRatioSheet(
+        dynamicCrop = dynamicCrop,
+        cropAllowed = MpvConfigControlledFeatures.DYNAMIC_CROP.none(configOwnedOptions::contains),
+        onDynamicCrop = viewModel::setDynamicCrop,
         currentMode = currentMode,
         currentRatio = currentRatio,
         customRatios = customRatios,

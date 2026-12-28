@@ -125,6 +125,7 @@ class App :
 
   override fun attachBaseContext(base: android.content.Context) {
     super.attachBaseContext(base)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Process.isIsolated()) return
     AppLogging.ensureInstalled()
     // Before content providers and onCreate run, so no startup crash escapes the handler. The
     // crash screen's own process keeps the platform handler, so a failing recovery cannot loop.
@@ -134,6 +135,8 @@ class App :
   @OptIn(ExperimentalComposeUiApi::class)
   override fun onCreate() {
     super.onCreate()
+    // Sandboxed child processes cannot open the app's credential-protected preferences.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Process.isIsolated()) return
     app.gyrolet.mpvrx.utils.device.DevicePerformance
       .init(this)
     app.gyrolet.mpvrx.domain.cloud.CloudTrace.initialize(this)
@@ -351,6 +354,7 @@ class App :
       mediaStoreLiveMonitor.start()
       getKoin().get<app.gyrolet.mpvrx.domain.syncplay.SyncplayManager>().onAppForegrounded()
       TvRemoteServer.onAppForeground(this)
+      getKoin().get<app.gyrolet.mpvrx.sync.DeviceSyncManager>().onAppForeground()
       scheduleFastThumbnailWarmupOnce()
       scheduleMetadataMaintenanceOnce()
       scheduleImageCacheCleanupOnce()
@@ -365,6 +369,7 @@ class App :
       isInForeground = false
       mediaStoreLiveMonitor.stop()
       TvRemoteServer.onAppBackground(this)
+      getKoin().get<app.gyrolet.mpvrx.sync.DeviceSyncManager>().onAppBackground()
       pauseVideoWhenBackgroundPlaybackDisabled(activity)
       getKoin().get<app.gyrolet.mpvrx.domain.syncplay.SyncplayManager>().onAppBackgrounded()
       scheduleSettingsAutoBackup()

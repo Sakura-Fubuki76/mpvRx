@@ -2,6 +2,7 @@
 package app.gyrolet.mpvrx.ui.player.controls.components.sheets
 
 import android.content.Context
+import app.gyrolet.mpvrx.presentation.components.TrackShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,7 +53,6 @@ import androidx.compose.ui.unit.dp
 import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.AudioPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.presentation.components.TrackShape
 import app.gyrolet.mpvrx.ui.player.AutoEq
 import app.gyrolet.mpvrx.ui.player.EQ_TARGET_REFERENCE_HZ
 import app.gyrolet.mpvrx.ui.player.EqTargetPoint

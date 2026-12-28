@@ -124,8 +124,6 @@ class MediaPlaybackService :
   companion object {
     private const val TAG = "MediaPlaybackService"
 
-    // Final state saves must outlive serviceScope, which is cancelled during teardown.
-    private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private const val NOTIFICATION_ID = 1
 
     // mpv-android's minimum-importance background playback channel.
@@ -1145,10 +1143,14 @@ class MediaPlaybackService :
     }
     val saved =
       try {
+        PlaybackStateWriteCoordinator.shared.awaitPending(item.stableId)
         playbackStateRepository.getVideoDataByTitle(item.stableId)
           ?: PlaybackIdentity.forUri(item.originalUri)
             .takeUnless { it == item.stableId }
-            ?.let { playbackStateRepository.getVideoDataByTitle(it) }
+            ?.let {
+              PlaybackStateWriteCoordinator.shared.awaitPending(it)
+              playbackStateRepository.getVideoDataByTitle(it)
+            }
       } catch (error: SQLException) {
         Log.w(TAG, "Could not read the popup video's saved position", error)
         return null
@@ -1948,6 +1950,7 @@ class MediaPlaybackService :
   private fun handleDetachedEndOfFile(
     expectedGeneration: Long,
     naturalEnd: Boolean = false,
+    allowSettledTrackEnd: Boolean = false,
   ) {
     // A retained TextureView, mini player or external display is not an Activity playback owner.
     // Only the foreground handoff decides whether the Activity or service advances the queue.
@@ -1964,7 +1967,9 @@ class MediaPlaybackService :
       // still describe the previous position when the EOF property event arrives.
       val duration = PlaybackSession.getPropertyDouble("duration") ?: mediaDurationSeconds
       val position = PlaybackSession.getPropertyDouble("time-pos") ?: currentPositionSeconds
-      if (!PlaybackSession.isAtFileEnd(duration, position)) {
+      if (!PlaybackSession.isAtFileEnd(duration, position) &&
+        (!allowSettledTrackEnd || !PlaybackSession.hasSettledTrackEnd(expectedGeneration))
+      ) {
         // Same one-shot-edge race as the foreground owner: a seek still settling can fail
         // validation here and eof-reached will not fire again once it lands. Re-check
         // boundedly instead of stranding detached playback paused on the last frame.
@@ -1973,6 +1978,12 @@ class MediaPlaybackService :
       }
     }
     handledEofGeneration = expectedGeneration
+    if (!naturalEnd) {
+      PlaybackSession.markPlaybackCompleted(expectedGeneration)
+      // Capture while the completed generation is still loaded. An async forced save
+      // after advancing could miss it once load() replaces the native timeline.
+      savePlaybackStateNow()
+    }
     if (PlaybackSession.handleSleepTimerEndOfSong(expectedGeneration)) return
     val queueState = PlaybackSession.queue.value
     val autoplay =
@@ -2027,7 +2038,7 @@ class MediaPlaybackService :
           if (PlaybackSession.state.value.generation != generation) return@launch
           if (handledEofGeneration == generation) return@launch
           if (PlaybackSession.getPropertyBoolean("eof-reached") != true) return@launch
-          handleDetachedEndOfFile(generation)
+          handleDetachedEndOfFile(generation, allowSettledTrackEnd = it >= 1)
           if (handledEofGeneration == generation) return@launch
         }
       }
@@ -2975,13 +2986,7 @@ class MediaPlaybackService :
     val snapshot = capturePlaybackStateSnapshot(identifier, oldState = null) ?: return
 
     playbackStateSaveJob?.cancel()
-    persistenceScope.launch {
-      runCatching {
-        persistPlaybackState(identifier, snapshot)
-      }.onFailure { error ->
-        Log.e(TAG, "Error force-saving playback state", error)
-      }
-    }
+    enqueuePlaybackState(identifier, snapshot)
   }
 
   private fun savePlaybackStateBeforeTaskRemoval() {
@@ -3000,27 +3005,36 @@ class MediaPlaybackService :
     identifier: String,
     capturedSnapshot: PlaybackStateSnapshot,
   ) {
-    if (identifier.isBlank() || capturedSnapshot.mediaIdentifier != identifier) return
+    enqueuePlaybackState(identifier, capturedSnapshot)?.join()
+  }
 
-    runCatching {
-      val oldState = playbackStateRepository.getVideoDataByTitle(identifier)
-      val snapshot =
-        if (capturedSnapshot.externalSubtitles.isBlank() && !oldState?.externalSubtitles.isNullOrBlank()) {
-          capturedSnapshot.copy(externalSubtitles = oldState.externalSubtitles.orEmpty())
-        } else {
-          capturedSnapshot
-        }
-      val playbackState =
-        PlaybackStatePersistence.buildEntity(
-          oldState = oldState,
-          snapshot = snapshot,
-          savePositionOnQuit = playerPreferences.savePositionOnQuit.get(),
-          watchedThreshold = browserPreferences.watchedThreshold.get(),
-        )
-      playbackStateRepository.upsert(playbackState)
-      PlaybackStateEvents.notifyChanged(identifier)
-    }.onFailure { error ->
-      Log.e(TAG, "Error saving playback state from service", error)
+  private fun enqueuePlaybackState(
+    identifier: String,
+    capturedSnapshot: PlaybackStateSnapshot,
+  ): Job? {
+    if (identifier.isBlank() || capturedSnapshot.mediaIdentifier != identifier) return null
+
+    return PlaybackStateWriteCoordinator.shared.enqueue(capturedSnapshot) {
+      runCatching {
+        val oldState = playbackStateRepository.getVideoDataByTitle(identifier)
+        val snapshot =
+          if (capturedSnapshot.externalSubtitles.isBlank() && !oldState?.externalSubtitles.isNullOrBlank()) {
+            capturedSnapshot.copy(externalSubtitles = oldState.externalSubtitles.orEmpty())
+          } else {
+            capturedSnapshot
+          }
+        val playbackState =
+          PlaybackStatePersistence.buildEntity(
+            oldState = oldState,
+            snapshot = snapshot,
+            savePositionOnQuit = playerPreferences.savePositionOnQuit.get(),
+            watchedThreshold = browserPreferences.watchedThreshold.get(),
+          )
+        playbackStateRepository.upsert(playbackState)
+        PlaybackStateEvents.notifyChanged(identifier)
+      }.onFailure { error ->
+        Log.e(TAG, "Error saving playback state from service", error)
+      }
     }
   }
 
@@ -3034,13 +3048,14 @@ class MediaPlaybackService :
   ): PlaybackStateSnapshot? {
     if (identifier.isBlank()) return null
 
-    return PlaybackSession.readLoadedPlaybackState(identifier) { position, duration, item ->
+    return PlaybackSession.readLoadedPlaybackState(identifier) { position, duration, item, reachedEnd ->
       val sessionManualSubtitles = captureSessionManualSubtitleSelection(identifier)
       PlaybackStateSnapshot(
         mediaIdentifier = identifier,
         mediaTitle = mediaTitle.ifBlank { identifier },
         currentPosition = position.toInt(),
         duration = duration.toInt(),
+        reachedEnd = reachedEnd,
         isPositionRestorePending =
           PlaybackSession.isPositionRestorePending(PlaybackSession.state.value.activeGeneration),
         isLive = PlaybackSession.isLiveMedia(),

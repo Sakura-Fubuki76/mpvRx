@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.LruCache
+import app.gyrolet.mpvrx.BuildConfig
 import app.gyrolet.mpvrx.utils.memory.BitmapMemoryCache
 import app.gyrolet.mpvrx.data.network.client.NetworkMimeTypes
 import app.gyrolet.mpvrx.data.network.proxy.NetworkStreamingProxy
@@ -53,6 +54,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.koin.java.KoinJavaComponent
+import java.nio.file.Files
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -209,11 +211,18 @@ class ThumbnailRepository(
   ): Bitmap? =
     withContext(Dispatchers.IO) {
       if (isNetworkUrl(video.path) && !isNetworkThumbnailAllowed(video.path)) return@withContext null
-      val (revision, generator) = diskCacheLock.read { cacheRevision.value to browserPreferences.thumbnailGenerator.get() }
+      val (revision, generator) =
+        diskCacheLock.read {
+          cacheRevision.value to
+            browserPreferences.thumbnailGenerator.get()
+        }
       // Refresh sidecar identity on a worker before consulting the bitmap cache. Composition
       // only peeks at already-resolved keys and never stats artwork files.
-      diskVideoBaseKey(video)
-      val key = thumbnailKey(video, widthPx, heightPx, generator)
+      val key =
+        workLimits.cachedReads.withPermit {
+          diskVideoBaseKey(video)
+          thumbnailKey(video, widthPx, heightPx, generator)
+        }
       val operationKey = "$key|revision:$revision"
 
       app.gyrolet.mpvrx.domain.network.NetworkPlaybackUri.parse(video.path)?.let { reference ->
@@ -231,9 +240,11 @@ class ThumbnailRepository(
 
       val candidate =
         async(start = CoroutineStart.LAZY) {
-          getCachedThumbnail(video, widthPx, heightPx)?.let { cached ->
-            synchronized(memoryCache) {
-              memoryCache.put(key, cached)
+          if (revision != cacheRevision.value) return@async null
+          readCachedThumbnail(video, widthPx, heightPx, generator, key)?.let { cached ->
+            diskCacheLock.read {
+              if (revision != cacheRevision.value) return@async null
+              synchronized(memoryCache) { memoryCache.put(key, cached) }
             }
             _thumbnailReadyKeys.tryEmit(key)
             return@async cached
@@ -296,22 +307,41 @@ class ThumbnailRepository(
     video: Video,
     widthPx: Int,
     heightPx: Int,
+    generator: ThumbnailGenerator = browserPreferences.thumbnailGenerator.get(),
+  ): Bitmap? = readCachedThumbnail(video, widthPx, heightPx, generator, null)
+
+  private suspend fun readCachedThumbnail(
+    video: Video,
+    widthPx: Int,
+    heightPx: Int,
+    generator: ThumbnailGenerator,
+    resolvedKey: String?,
   ): Bitmap? =
     withContext(Dispatchers.IO) {
       if (isNetworkUrl(video.path) && !isNetworkThumbnailAllowed(video.path)) {
         return@withContext null
       }
-      val (revision, generator) = diskCacheLock.read { cacheRevision.value to browserPreferences.thumbnailGenerator.get() }
-      diskVideoBaseKey(video)
-      val key = thumbnailKey(video, widthPx, heightPx, generator)
-      synchronized(memoryCache) { memoryCache.get(key) }?.let { return@withContext it }
+      val revision = diskCacheLock.read { cacheRevision.value }
+      if (resolvedKey != null) {
+        synchronized(memoryCache) { memoryCache.get(resolvedKey) }?.let { return@withContext it }
+      }
 
       workLimits.cachedReads.withPermit {
+        // Recheck after acquiring a permit: another request may have populated memory meanwhile.
+        val key =
+          resolvedKey ?: run {
+            diskVideoBaseKey(video)
+            thumbnailKey(video, widthPx, heightPx, generator)
+          }
+        synchronized(memoryCache) {
+          memoryCache.get(key)
+        }?.let { return@withPermit it }
+
         app.gyrolet.mpvrx.domain.network.NetworkPlaybackUri.parse(video.path)?.let { reference ->
           val bitmap =
             getThumbnailForNetworkSource(reference.connectionId, reference.path.value, widthPx, heightPx, generate = false)
           if (bitmap != null) synchronized(memoryCache) { memoryCache.put(key, bitmap) }
-          return@withContext bitmap
+          return@withPermit bitmap
         }
 
         val isNetwork = isNetworkUrl(video.path)
@@ -362,7 +392,14 @@ class ThumbnailRepository(
 
   /** Cheap cold-start gate for Folder/Tree roots: do not enumerate folder contents
    * when there are no cached thumbnails to display. Call from a worker thread. */
-  fun hasLocalCachedThumbnails(): Boolean = !localDiskDir.list().isNullOrEmpty()
+  fun hasLocalCachedThumbnails(): Boolean =
+    try {
+      Files.newDirectoryStream(localDiskDir.toPath()).use { it.iterator().hasNext() }
+    } catch (_: java.io.IOException) {
+      false
+    } catch (_: java.nio.file.DirectoryIteratorException) {
+      false
+    }
 
   fun getThumbnailFromMemory(
     video: Video,
@@ -826,8 +863,12 @@ class ThumbnailRepository(
       }
     }
 
-    generateWithFastThumbnails(video, mode, dimension)?.let {
-      return it
+    // Play Console reports a process abort inside FFmpeg's format probe. Use
+    // Android's thumbnail paths in the Play build while that native path is investigated.
+    if (!BuildConfig.IS_PLAY_STORE_BUILD) {
+      generateWithFastThumbnails(video, mode, dimension)?.let {
+        return scaleBitmap(it, widthPx, heightPx)
+      }
     }
 
     return extractLocalVideoFrame(video, dimension, dimension)
@@ -1902,8 +1943,9 @@ class ThumbnailRepository(
     path: String,
     widthPx: Int,
     heightPx: Int,
-  ): Bitmap? =
-    try {
+  ): Bitmap? {
+    if (BuildConfig.IS_PLAY_STORE_BUILD) return null
+    return try {
       FastThumbnails.generateAsync(
         path,
         10.0,
@@ -1915,6 +1957,7 @@ class ThumbnailRepository(
     } catch (_: Exception) {
       null
     }
+  }
 
   init {
     // Thumbnails cached under the retired quality setting were capped at its size. Replace them
