@@ -12,6 +12,7 @@ package app.gyrolet.mpvrx.ui.player.controls.components.sheets
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -41,22 +42,24 @@ import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.preferences.AudioChannels
 import app.gyrolet.mpvrx.preferences.AudioPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
-import app.gyrolet.mpvrx.presentation.components.PlayerSheetAction
 import app.gyrolet.mpvrx.presentation.components.TrackShape
 import app.gyrolet.mpvrx.presentation.components.TrackSheet
+import app.gyrolet.mpvrx.presentation.components.playbackChipColors
 import app.gyrolet.mpvrx.ui.components.IconSwitch
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.TrackNode
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.DelayType
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.TrackSyncRow
 import app.gyrolet.mpvrx.ui.player.controls.components.rememberTvInitialFocusRequester
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.player.controls.components.tvInitialFocus
 import app.gyrolet.mpvrx.ui.theme.AppMotion
 import app.gyrolet.mpvrx.ui.theme.appPressFeedback
 import app.gyrolet.mpvrx.ui.utils.rememberAppHaptics
+import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import org.koin.compose.koinInject
-import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -64,10 +67,8 @@ fun AudioTracksSheet(
   tracks: ImmutableList<TrackNode>,
   onSelect: (TrackNode) -> Unit,
   onAddAudioTrack: () -> Unit,
-  onOpenDelayPanel: () -> Unit,
   onOpenEqualizerSheet: (() -> Unit)? = null,
   onDismissRequest: () -> Unit,
-  delayControlEnabled: Boolean = true,
   equalizerControlEnabled: Boolean = true,
   audioChannelsEnabled: Boolean = true,
   reverseStereoEnabled: Boolean = true,
@@ -89,27 +90,9 @@ fun AudioTracksSheet(
     modifier = modifier,
     tracks = {
       item(key = "add_audio_track") {
-        AddTrackRow(
-          title = stringResource(R.string.player_sheets_add_ext_audio),
-          onClick = onAddAudioTrack,
-          modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-          actions = {
-            if (onOpenEqualizerSheet != null) {
-              PlayerSheetAction(
-                icon = Icons.RoundedFilled.Equalizer,
-                label = stringResource(R.string.btn_label_equalizer),
-                onClick = onOpenEqualizerSheet,
-                enabled = equalizerControlEnabled,
-              )
-            }
-            PlayerSheetAction(
-              icon = Icons.RoundedFilled.AvTimer,
-              label = stringResource(R.string.player_sheets_audio_delay_card_title),
-              onClick = onOpenDelayPanel,
-              enabled = delayControlEnabled,
-            )
-          },
-        )
+        Box(Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
+          PlaybackActionRow(Icons.RoundedFilled.Add, stringResource(R.string.player_sheets_add_ext_audio), onAddAudioTrack)
+        }
       }
       if (embeddedTracks.isNotEmpty()) {
         item(key = "embedded_audio_tracks_header") {
@@ -139,6 +122,19 @@ fun AudioTracksSheet(
       }
     },
     adjustments = {
+      if (onOpenEqualizerSheet != null) {
+        item(key = "equalizer") {
+          Box(Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
+            PlaybackActionRow(
+              Icons.RoundedFilled.Equalizer,
+              stringResource(R.string.btn_label_equalizer),
+              onOpenEqualizerSheet,
+              enabled = equalizerControlEnabled,
+            )
+          }
+        }
+      }
+      item(key = "track_sync") { TrackSyncRow(DelayType.Audio) }
       item {
         Column(modifier = Modifier.fillMaxWidth()) {
           TrackSectionTitle(stringResource(R.string.pref_audio_channels))
@@ -161,70 +157,70 @@ fun AudioTracksSheet(
                 label = { Text(text = stringResource(id = it.title)) },
                 shape = TrackShape,
                 leadingIcon = null,
-                colors =
-                  androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                    containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                  ),
+                colors = playbackChipColors(),
               )
             }
           }
 
           val volumeNormalization by audioPreferences.volumeNormalization.collectAsState()
+          val skipSilence by audioPreferences.skipSilence.collectAsState()
           val drcEnabled by audioPreferences.drcEnabled.collectAsState()
 
           TrackSectionTitle(stringResource(R.string.pref_audio_effects))
-          Row(
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-                .heightIn(min = 56.dp)
-                .animatedPlayerSheetBackground(volumeNormalization, MaterialTheme.shapes.medium)
-                .toggleable(
-                  value = volumeNormalization,
-                  enabled = audioEffectsEnabled,
-                  role = Role.Switch,
-                  onValueChange = audioPreferences.volumeNormalization::set,
-                ).padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              stringResource(R.string.pref_audio_volume_normalization_title),
-              modifier = Modifier.weight(1f),
-              style = MaterialTheme.typography.bodyLarge,
-            )
-            IconSwitch(checked = volumeNormalization, onCheckedChange = null, enabled = audioEffectsEnabled)
-          }
-          Row(
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-                .heightIn(min = 56.dp)
-                .animatedPlayerSheetBackground(drcEnabled, MaterialTheme.shapes.medium)
-                .toggleable(
-                  value = drcEnabled,
-                  enabled = audioEffectsEnabled,
-                  role = Role.Switch,
-                  onValueChange = audioPreferences.drcEnabled::set,
-                ).padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              stringResource(R.string.pref_audio_drc_title),
-              modifier = Modifier.weight(1f),
-              style = MaterialTheme.typography.bodyLarge,
-            )
-            IconSwitch(checked = drcEnabled, onCheckedChange = null, enabled = audioEffectsEnabled)
-          }
+          AudioEffectSwitch(
+            stringResource(R.string.pref_audio_volume_normalization_title),
+            volumeNormalization,
+            audioEffectsEnabled,
+            audioPreferences.volumeNormalization::set,
+          )
+          AudioEffectSwitch(
+            stringResource(R.string.player_audio_skip_silence),
+            skipSilence,
+            audioEffectsEnabled,
+            audioPreferences.skipSilence::set,
+          )
+          AudioEffectSwitch(
+            stringResource(R.string.pref_audio_drc_title),
+            drcEnabled,
+            audioEffectsEnabled,
+            audioPreferences.drcEnabled::set,
+          )
         }
       }
     },
   )
+}
+
+@Composable
+private fun AudioEffectSwitch(
+  label: String,
+  checked: Boolean,
+  enabled: Boolean,
+  onChange: (Boolean) -> Unit,
+) {
+  Row(
+    modifier =
+      Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 8.dp, vertical = 2.dp)
+        .heightIn(min = 56.dp)
+        .animatedPlayerSheetBackground(checked, MaterialTheme.shapes.medium)
+        .toggleable(
+          value = checked,
+          enabled = enabled,
+          role = Role.Switch,
+          onValueChange = onChange,
+        ).padding(horizontal = 20.dp, vertical = 8.dp),
+    horizontalArrangement = Arrangement.spacedBy(16.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(
+      label,
+      modifier = Modifier.weight(1f),
+      style = MaterialTheme.typography.bodyLarge,
+    )
+    IconSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
+  }
 }
 
 @Composable

@@ -51,15 +51,17 @@ import app.gyrolet.mpvrx.presentation.components.TrackShape
 import app.gyrolet.mpvrx.presentation.components.TrackSheet
 import app.gyrolet.mpvrx.ui.icons.Icons
 import app.gyrolet.mpvrx.ui.player.TrackNode
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.DelayType
+import app.gyrolet.mpvrx.ui.player.controls.components.panels.TrackSyncRow
 import app.gyrolet.mpvrx.ui.player.controls.components.rememberTvInitialFocusRequester
 import app.gyrolet.mpvrx.ui.player.controls.components.tvFocusHighlight
 import app.gyrolet.mpvrx.ui.player.controls.components.tvInitialFocus
 import app.gyrolet.mpvrx.ui.theme.appPressFeedback
 import app.gyrolet.mpvrx.ui.theme.spacing
 import app.gyrolet.mpvrx.ui.utils.rememberAppHaptics
+import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
-import java.util.Locale
 
 sealed class SubtitleItem {
   data class Track(
@@ -84,7 +86,6 @@ fun SubtitlesSheet(
   subtitleSelectionIndicator: (Int) -> String?,
   onAddSubtitle: () -> Unit,
   onOpenSubtitleSettings: () -> Unit,
-  onOpenSubtitleDelay: () -> Unit,
   onRemoveSubtitle: (Int) -> Unit,
   onOpenOnlineSearch: () -> Unit,
   onDismissRequest: () -> Unit,
@@ -110,7 +111,6 @@ fun SubtitlesSheet(
   realtimeSubsEnabled: Boolean = true,
   subtitlesOff: Boolean = false,
   onDisableSubtitles: () -> Unit = {},
-  delayControlEnabled: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   val initialFocusRequester = rememberTvInitialFocusRequester()
@@ -457,53 +457,45 @@ fun SubtitlesSheet(
     },
     adjustments = {
       item(key = "subtitle_actions") {
-        AddTrackRow(
-          stringResource(R.string.player_sheets_add_ext_sub),
-          onAddSubtitle,
-          modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-          shape = TrackShape,
-          actions = {
-            PlayerSheetAction(
-              Icons.RoundedFilled.Search,
-              stringResource(R.string.settings_search_title),
-              onOpenOnlineSearch,
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          PlaybackActionRow(
+            Icons.RoundedFilled.Search,
+            stringResource(R.string.pref_subtitle_search_title),
+            onOpenOnlineSearch,
+          )
+          PlaybackActionRow(Icons.RoundedFilled.Add, stringResource(R.string.player_sheets_add_ext_sub), onAddSubtitle)
+          PlaybackActionRow(
+            Icons.RoundedFilled.Palette,
+            stringResource(R.string.player_sheets_subtitles_settings_title),
+            onOpenSubtitleSettings,
+          )
+          if (aiEnabled && realtimeSubsEnabled) {
+            PlaybackActionRow(
+              icon = if (isRealtimeSubsActive) Icons.RoundedFilled.Close else Icons.RoundedFilled.Translate,
+              label = stringResource(R.string.pref_stt_title),
+              onClick = {
+                if (isRealtimeSubsActive) {
+                  onStopRealtimeSubtitle()
+                } else if (configuredLanguages.isEmpty()) {
+                  onStartRealtimeSubtitle("")
+                } else if (configuredLanguages.size == 1) {
+                  onStartRealtimeSubtitle(codeToName[configuredLanguages.first()] ?: configuredLanguages.first())
+                } else {
+                  showRealtimeLanguagePicker = true
+                }
+              },
             )
-            if (aiEnabled && realtimeSubsEnabled) {
-              PlayerSheetAction(
-                icon = if (isRealtimeSubsActive) Icons.RoundedFilled.Close else Icons.RoundedFilled.Translate,
-                label = stringResource(R.string.pref_stt_title),
-                onClick = {
-                  if (isRealtimeSubsActive) {
-                    onStopRealtimeSubtitle()
-                  } else if (configuredLanguages.isEmpty()) {
-                    onStartRealtimeSubtitle("")
-                  } else if (configuredLanguages.size == 1) {
-                    onStartRealtimeSubtitle(codeToName[configuredLanguages.first()] ?: configuredLanguages.first())
-                  } else {
-                    showRealtimeLanguagePicker = true
-                  }
-                },
-              )
-              PlayerSheetAction(
-                icon = Icons.RoundedFilled.Subtitles,
-                label = stringResource(R.string.ui_include_auto_generated_subtitles),
-                onClick = onGenerateSubtitle,
-                enabled = !isGeneratingSubtitles,
-              )
-            }
-            PlayerSheetAction(
-              icon = Icons.RoundedFilled.Palette,
-              label = stringResource(R.string.player_sheets_subtitles_settings_title),
-              onClick = onOpenSubtitleSettings,
+            PlaybackActionRow(
+              icon = Icons.RoundedFilled.Subtitles,
+              label = stringResource(R.string.ui_include_auto_generated_subtitles),
+              onClick = onGenerateSubtitle,
+              enabled = !isGeneratingSubtitles,
             )
-            PlayerSheetAction(
-              icon = Icons.RoundedFilled.AvTimer,
-              label = stringResource(R.string.player_sheets_sub_delay_card_title),
-              onClick = onOpenSubtitleDelay,
-              enabled = delayControlEnabled,
-            )
-          },
-        )
+          }
+        }
+      }
+      item(key = "track_sync") {
+        TrackSyncRow(DelayType.Subtitle)
       }
 
       if (aiEnabled && isTranslating) {

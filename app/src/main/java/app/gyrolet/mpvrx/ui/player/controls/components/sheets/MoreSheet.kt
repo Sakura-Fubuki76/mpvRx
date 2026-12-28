@@ -32,7 +32,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -47,9 +46,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -60,10 +59,12 @@ import app.gyrolet.mpvrx.R
 import app.gyrolet.mpvrx.domain.anime4k.Anime4KManager
 import app.gyrolet.mpvrx.preferences.AdvancedPreferences
 import app.gyrolet.mpvrx.preferences.preference.collectAsState
+import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton as TextButton
 import app.gyrolet.mpvrx.presentation.components.LocalPlaybackSheets
 import app.gyrolet.mpvrx.presentation.components.PlayerSheet
 import app.gyrolet.mpvrx.presentation.components.PlayerSheetAction
 import app.gyrolet.mpvrx.presentation.components.TrackShape
+import app.gyrolet.mpvrx.presentation.components.playbackChipColors
 import app.gyrolet.mpvrx.ui.components.IconSwitch
 import app.gyrolet.mpvrx.ui.icons.AppIcon
 import app.gyrolet.mpvrx.ui.icons.Icon
@@ -72,7 +73,6 @@ import app.gyrolet.mpvrx.ui.player.PlaybackSession
 import app.gyrolet.mpvrx.ui.player.anime4k.Anime4KUiState
 import app.gyrolet.mpvrx.ui.theme.spacing
 import org.koin.compose.koinInject
-import app.gyrolet.mpvrx.presentation.components.AppDialogTextButton as TextButton
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -181,7 +181,6 @@ fun MoreSheet(
         onAnime4KModeSelected = onAnime4KModeSelected,
         onStatisticsPageSelected = { page ->
           PlaybackSession.setStatisticsPage(page)
-          if (page != 0) onDismissRequest()
         },
       )
     } else {
@@ -196,14 +195,15 @@ fun MoreSheet(
       if (showStatistics) {
         Text(
           text = stringResource(R.string.player_sheets_stats_page_title),
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.primary,
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         LazyRow(
           horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.smaller),
         ) {
           items(9, key = { it }) { page ->
             FilterChip(
+              shape = TrackShape,
               label = {
                 Text(
                   when (page) {
@@ -218,14 +218,8 @@ fun MoreSheet(
                 // One coordinator owns the chips, the preference and mpv's stats.lua state; it
                 // closes the console itself and keeps the overlay from being blind-toggled.
                 PlaybackSession.setStatisticsPage(page)
-                if (page != 0) onDismissRequest()
               },
-              colors =
-                FilterChipDefaults.filterChipColors(
-                  containerColor = playerSheetSelectionColor(false),
-                  selectedContainerColor = playerSheetSelectionColor(true),
-                  selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ),
+              colors = playbackChipColors(),
             )
           }
         }
@@ -235,8 +229,8 @@ fun MoreSheet(
       if (anime4KUiState.isAvailable) {
         Text(
           text = stringResource(R.string.anime4k_mode_title),
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.primary,
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         if (anime4KUiState.isHighResolution && !anime4KUiState.enableIn4k) {
@@ -256,15 +250,11 @@ fun MoreSheet(
         ) {
           items(Anime4KManager.Mode.entries, key = { it.name }) { mode ->
             FilterChip(
+              shape = TrackShape,
               label = { Text(stringResource(mode.titleRes)) },
               selected = anime4KUiState.selectedMode == mode.name,
               enabled = anime4KEnabled && (anime4KUiState.allowHighRes || mode == Anime4KManager.Mode.OFF),
-              colors =
-                FilterChipDefaults.filterChipColors(
-                  containerColor = playerSheetSelectionColor(false),
-                  selectedContainerColor = playerSheetSelectionColor(true),
-                  selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ),
+              colors = playbackChipColors(),
               onClick = { onAnime4KModeSelected(mode) },
             )
           }
@@ -342,27 +332,27 @@ private fun MoreOverlayBody(
           .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      MoreToolRow(
+      PlaybackActionRow(
         icon = Icons.RoundedFilled.Timer,
         label = timerLabel,
         onClick = onOpenSleepTimerSheet,
         highlighted = remainingTime > 0,
       )
       if (onEnterEqualizerSheet != null) {
-        MoreToolRow(
+        PlaybackActionRow(
           icon = Icons.RoundedFilled.Equalizer,
           label = stringResource(R.string.btn_label_equalizer),
           onClick = onEnterEqualizerSheet,
           enabled = equalizerEnabled,
         )
       }
-      MoreToolRow(
+      PlaybackActionRow(
         icon = Icons.RoundedFilled.Tune,
         label = stringResource(R.string.player_sheets_filters_title),
         onClick = onEnterFiltersPanel,
         enabled = filtersEnabled,
       )
-      MoreToolRow(
+      PlaybackActionRow(
         icon = Icons.RoundedFilled.Code,
         label = scriptsLabel,
         onClick = onEnterLuaScriptsPanel,
@@ -370,7 +360,7 @@ private fun MoreOverlayBody(
         highlighted = scriptsHighlighted,
       )
       if (onEnterSettingsPanel != null) {
-        MoreToolRow(
+        PlaybackActionRow(
           icon = Icons.RoundedFilled.Settings,
           label = stringResource(R.string.ui_settings),
           onClick = onEnterSettingsPanel,
@@ -391,8 +381,8 @@ private fun MoreOverlayBody(
       if (showStatistics) {
         Text(
           text = stringResource(R.string.player_sheets_stats_page_title),
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.primary,
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         MoreOptionGrid(
           labels = statsLabels,
@@ -404,8 +394,8 @@ private fun MoreOverlayBody(
       if (anime4KUiState.isAvailable) {
         Text(
           text = stringResource(R.string.anime4k_mode_title),
-          style = MaterialTheme.typography.titleMedium,
-          color = MaterialTheme.colorScheme.primary,
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (anime4KUiState.isHighResolution && !anime4KUiState.enableIn4k) {
           Text(
@@ -428,11 +418,13 @@ private fun MoreOverlayBody(
   }
 
   BoxWithConstraints(Modifier.fillMaxWidth()) {
-    if (maxWidth >= 540.dp) {
+    if (!showStatistics && !anime4KUiState.isAvailable) {
+      toolsColumn(scrollable = true)
+    } else if (maxWidth >= 540.dp) {
       // Audio-sheet style: tools in their own column, options in a second column;
-      // each column scrolls independently inside a fixed height, so nothing jumps.
+      // each column scrolls independently within the available height.
       Row(
-        modifier = Modifier.fillMaxWidth().height(440.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
       ) {
         Box(Modifier.weight(1f)) { toolsColumn(scrollable = true) }
@@ -450,58 +442,6 @@ private fun MoreOverlayBody(
         toolsColumn(scrollable = false)
         optionsColumn(scrollable = false, optionColumns = 3)
       }
-    }
-  }
-}
-
-@Composable
-private fun MoreToolRow(
-  icon: AppIcon,
-  label: String,
-  onClick: () -> Unit,
-  enabled: Boolean = true,
-  highlighted: Boolean = false,
-) {
-  Surface(
-    onClick = onClick,
-    enabled = enabled,
-    shape = TrackShape,
-    color =
-      if (highlighted) {
-        MaterialTheme.colorScheme.primaryContainer
-      } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-      },
-    contentColor =
-      if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else LocalContentColor.current,
-    modifier = Modifier.fillMaxWidth(),
-  ) {
-    Row(
-      modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      val tint =
-        if (highlighted) {
-          MaterialTheme.colorScheme.onPrimaryContainer
-        } else {
-          MaterialTheme.colorScheme.primary
-        }
-      Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-      Text(
-        label,
-        Modifier.weight(1f),
-        style = MaterialTheme.typography.bodyLarge,
-        fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Icon(
-        Icons.RoundedFilled.ChevronRight,
-        contentDescription = null,
-        modifier = Modifier.size(18.dp),
-        tint = LocalContentColor.current.copy(alpha = 0.6f),
-      )
     }
   }
 }
@@ -526,14 +466,8 @@ private fun MoreOptionGrid(
           val enabled = enabledFor(index)
           Surface(
             shape = TrackShape,
-            color =
-              if (selected) {
-                MaterialTheme.colorScheme.primaryContainer
-              } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh
-              },
-            contentColor =
-              if (selected) MaterialTheme.colorScheme.onPrimaryContainer else LocalContentColor.current,
+            color = if (selected) trackSurface(true) else playbackRowColor(),
+            contentColor = trackInk(selected),
             modifier =
               Modifier
                 .weight(1f)
@@ -638,6 +572,7 @@ fun SleepTimerSheet(
         ) {
           sleepTimerPresets.forEach { presetMinutes ->
             FilterChip(
+              shape = TrackShape,
               selected = false,
               onClick = {
                 minutes = presetMinutes
@@ -645,25 +580,16 @@ fun SleepTimerSheet(
               },
               label = { Text(stringResource(R.string.generic_minutes_short, presetMinutes)) },
               leadingIcon = null,
-              colors =
-                FilterChipDefaults.filterChipColors(
-                  containerColor = playerSheetSelectionColor(false),
-                  selectedContainerColor = playerSheetSelectionColor(true),
-                  selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                ),
+              colors = playbackChipColors(),
             )
           }
           FilterChip(
+            shape = TrackShape,
             selected = endOfCurrentVideo,
             onClick = { onEndOfCurrentVideo() },
             label = { Text(stringResource(R.string.timer_end_of_video)) },
             leadingIcon = null,
-            colors =
-              FilterChipDefaults.filterChipColors(
-                containerColor = playerSheetSelectionColor(false),
-                selectedContainerColor = playerSheetSelectionColor(true),
-                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-              ),
+            colors = playbackChipColors(),
           )
         }
       }

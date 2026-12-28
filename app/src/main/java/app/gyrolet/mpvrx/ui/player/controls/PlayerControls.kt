@@ -726,6 +726,7 @@ fun PlayerControls(
     CompositionLocalProvider(
       LocalPlayerHdrOutputEnabled provides isHdrOutputEnabled,
       LocalPlaybackSheets provides true,
+      LocalKyantPlayerBackdrop provides playerKyantBackdrop,
       LocalPlayerLiquidGlassActive provides enableLiquidGlass,
       LocalLiquidGlassPlayerKind provides LiquidGlassPlayerKind.Video,
       LocalForceDarkPlayerButtonsBackground provides forceDarkButtonBackground,
