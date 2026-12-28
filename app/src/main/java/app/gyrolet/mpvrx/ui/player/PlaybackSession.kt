@@ -74,6 +74,7 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.withLock
 
 data class PlaybackSessionState(
@@ -114,6 +115,7 @@ class PlaybackProperty<T> internal constructor(
   private val reader: (String) -> T?,
 ) {
   private val states = ConcurrentHashMap<String, MutableStateFlow<T?>>()
+  private val emitVersions = ConcurrentHashMap<String, AtomicLong>()
 
   // One read-only view per property. Compose keys collection on the flow instance, so handing out a
   // new wrapper on every read restarted the collector each time the reading composable recomposed.
@@ -125,8 +127,18 @@ class PlaybackProperty<T> internal constructor(
     val existing = states.putIfAbsent(property, candidate)
     val state = existing ?: candidate
     if (existing == null) {
-      PlaybackSession.observeProperty(property, format)
-      state.value = reader(property)
+      val version = emitVersions.computeIfAbsent(property) { AtomicLong(0L) }
+      if (PlaybackSession.isMainThread() && !PlaybackSession.isNativeLockHeldByCurrentThread()) {
+        // Avoid blocking UI / ViewModel construction on nativeLock or mpv_get_property.
+        PlaybackSession.observeAndSeedPropertyAsync(property, format, state, version, reader)
+      } else {
+        PlaybackSession.observeProperty(property, format)
+        val before = version.get()
+        val seeded = reader(property)
+        if (version.get() == before) {
+          state.value = seeded
+        }
+      }
     }
     return views.getOrPut(property) { state.asStateFlow() }
   }
@@ -135,6 +147,7 @@ class PlaybackProperty<T> internal constructor(
     property: String,
     value: T?,
   ) {
+    emitVersions.computeIfAbsent(property) { AtomicLong(0L) }.incrementAndGet()
     states[property]?.value = value
   }
 
@@ -142,8 +155,13 @@ class PlaybackProperty<T> internal constructor(
 
   internal fun reobserve() {
     states.forEach { (property, state) ->
+      val version = emitVersions.computeIfAbsent(property) { AtomicLong(0L) }
       PlaybackSession.observeProperty(property, format)
-      state.value = reader(property)
+      val before = version.get()
+      val seeded = reader(property)
+      if (version.get() == before) {
+        state.value = seeded
+      }
     }
   }
 }
@@ -158,7 +176,15 @@ class PlaybackProperty<T> internal constructor(
 @Suppress("TooManyFunctions")
 object PlaybackSession : MPVLib.EventObserver {
   private const val TAG = "PlaybackSession"
-  private const val MAIN_THREAD_READ_TIMEOUT_MS = 2_000L
+  // A healthy property read answers in well under a millisecond; 500ms is already
+  // generous headroom. Blocking the main thread longer than this per read queues up
+  // input events behind repeated reads during a stall and ends in an input ANR.
+  private const val MAIN_THREAD_READ_TIMEOUT_MS = 500L
+
+  // After a timed-out read, fail main-thread reads fast for this long instead of
+  // re-blocking on every poll (e.g. once-per-second stats reads) while the core is
+  // still stalled behind the audio thread.
+  private const val MAIN_THREAD_READ_STALL_COOLDOWN_MS = 2_000L
 
   // Video decode failures in one burst before forcing software decoding (#1138), as many as mpv's
   // own hwdec-software-fallback needs. A decoder that rejects every frame fails at the frame rate;
@@ -443,6 +469,10 @@ object PlaybackSession : MPVLib.EventObserver {
   )
 
   private val nativeLock = ReentrantLock()
+  // Guards native handle teardown against concurrent readProperty calls without holding nativeLock
+  // across potentially long-running mpv_get_property waits. Lock order: nativeLock -> coreLifecycleLock.
+  private val coreLifecycleLock = ReentrantReadWriteLock()
+  private val propertySeedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   // mpv_get_property waits for the core thread, which can sit behind a stuck AudioTrack binder
   // call for seconds. Main-thread reads go through one worker with a bounded wait instead of
@@ -452,6 +482,7 @@ object PlaybackSession : MPVLib.EventObserver {
       Thread(runnable, "mpv-main-read").apply { isDaemon = true }
     }
   private val stalledMainThreadRead = AtomicReference<Future<*>?>(null)
+  private val mainThreadReadStalledUntilMs = AtomicLong(0L)
   private val advancedPreferences by lazy {
     org.koin.java.KoinJavaComponent
       .get<AdvancedPreferences>(AdvancedPreferences::class.java)
@@ -513,6 +544,7 @@ object PlaybackSession : MPVLib.EventObserver {
 
   @Volatile
   private var initialized = false
+  @Volatile
   private var nativeCoreReady = false
 
   private var pendingEofSeekGeneration: Long? = null
@@ -545,6 +577,9 @@ object PlaybackSession : MPVLib.EventObserver {
   private var startWhenLoadedGeneration: Long? = null
   private var loadedGeneration = 0L
   private var loadedPlaybackItem: PlaybackItem? = null
+
+  @Volatile
+  private var cachedTimelinePositionSeconds: Double? = null
   private var loadedAudiobookDurationMs = 0L
   private var loadedAudiobookEnded = false
   private var speedBeforeAudiobook: Float? = null
@@ -587,7 +622,8 @@ object PlaybackSession : MPVLib.EventObserver {
   private var desiredAmbientScaleY = 1.0
 
   // Logical video transforms remain available to gestures while Ambient owns the OUTPUT canvas.
-  private var ambientVideoTransform: MutableMap<String, Double>? = null
+  @Volatile
+  private var ambientVideoTransform: ConcurrentHashMap<String, Double>? = null
 
   @Volatile var isAmbientShaderActive: Boolean = false
     private set
@@ -762,10 +798,34 @@ object PlaybackSession : MPVLib.EventObserver {
   val propString = PlaybackProperty(MPVLib.MpvFormat.MPV_FORMAT_STRING, ::getPropertyString)
   val propNode = PlaybackProperty(MPVLib.MpvFormat.MPV_FORMAT_NODE, ::getPropertyNode)
 
+  internal fun isMainThread(): Boolean {
+    val mainLooper = Looper.getMainLooper() ?: return false
+    return Looper.myLooper() === mainLooper
+  }
+
+  internal fun isNativeLockHeldByCurrentThread(): Boolean = nativeLock.isHeldByCurrentThread
+
+  internal fun <T> observeAndSeedPropertyAsync(
+    property: String,
+    format: Int,
+    state: MutableStateFlow<T?>,
+    version: AtomicLong,
+    reader: (String) -> T?,
+  ) {
+    propertySeedScope.launch {
+      observeProperty(property, format)
+      val before = version.get()
+      val seeded = reader(property)
+      if (version.get() == before) {
+        state.value = seeded
+      }
+    }
+  }
+
   private fun <T> cachedPropertyOnMain(
     cache: PlaybackProperty<T>,
     property: String,
-  ): T? = if (Looper.myLooper() === Looper.getMainLooper()) cache.cachedValue(property) else null
+  ): T? = if (isMainThread()) cache.cachedValue(property) else null
 
   /** Returns true when this call created the core, false when it was already alive. */
   fun initialize(
@@ -865,11 +925,13 @@ object PlaybackSession : MPVLib.EventObserver {
           true
         } catch (error: Throwable) {
           val _ = runCatching { unregisterNativeObserver() }
+          nativeCoreReady = false
           if (coreCreated) {
-            val _ = runCatching { MPVLib.destroy() }
+            coreLifecycleLock.writeLock().withLock {
+              val _ = runCatching { MPVLib.destroy() }
+            }
           }
           initialized = false
-          nativeCoreReady = false
           resetStatisticsState()
           activeCoreConfigurationKey = null
           activeUserScriptsKey = null
@@ -1856,8 +1918,11 @@ object PlaybackSession : MPVLib.EventObserver {
     attachedSurfaceWidth = 0
     attachedSurfaceHeight = 0
     val _ = runCatching { unregisterNativeObserver() }
-    runCatching { MPVLib.destroy() }
-      .onFailure { error -> Log.e(TAG, "Failed to destroy libmpv", error) }
+    nativeCoreReady = false
+    coreLifecycleLock.writeLock().withLock {
+      runCatching { MPVLib.destroy() }
+        .onFailure { error -> Log.e(TAG, "Failed to destroy libmpv", error) }
+    }
     releaseActiveNetworkStreamLocked()
     releaseAuxiliaryNetworkStreamsLocked()
     observers.clear()
@@ -1867,7 +1932,6 @@ object PlaybackSession : MPVLib.EventObserver {
     _videoPanX.value = 0f
     _videoPanY.value = 0f
     initialized = false
-    nativeCoreReady = false
     streamingOptionsApplied = false
     activeCoreConfigurationKey = null
     activeUserScriptsKey = null
@@ -3016,6 +3080,24 @@ object PlaybackSession : MPVLib.EventObserver {
       item to (position * 1000).toLong()
     }
 
+  /** Position for UI and MediaSession updates. Native reads can wait on the mpv dispatch lock. */
+  internal fun cachedLoadedPositionSeconds(mediaIdentifier: String): Double? {
+    val snapshot = _state.value
+    if (snapshot.currentItem?.stableId != mediaIdentifier ||
+      snapshot.activeGeneration != snapshot.generation ||
+      (snapshot.phase != PlaybackPhase.READY && snapshot.phase != PlaybackPhase.BACKGROUND)
+    ) {
+      return null
+    }
+    val position = cachedTimelinePositionSeconds?.takeIf { it.isFinite() && it >= 0.0 }
+    val current = _state.value
+    return position.takeIf {
+      snapshot.generation == current.generation &&
+        snapshot.activeGeneration == current.activeGeneration &&
+        snapshot.phase == current.phase
+    }
+  }
+
   internal fun <T> readLoadedPlaybackState(
     mediaIdentifier: String,
     capture: (positionSeconds: Double, durationSeconds: Double, item: PlaybackItem) -> T,
@@ -3349,7 +3431,10 @@ object PlaybackSession : MPVLib.EventObserver {
     return host == "127.0.0.1" || host == "localhost" || host == "0.0.0.0" || host == "::1"
   }
 
-  fun getPropertyNode(property: String): MPVNode? = readProperty(property) { MPVLib.getPropertyNode(property) }
+  fun getPropertyNode(property: String): MPVNode? {
+    cachedPropertyOnMain(propNode, property)?.let { return it }
+    return readProperty(property) { MPVLib.getPropertyNode(property) }
+  }
 
   /**
    * Runs [block] atomically against [generation]'s loaded file.
@@ -3670,6 +3755,7 @@ object PlaybackSession : MPVLib.EventObserver {
   override fun eventProperty(property: String) {
     propBoolean.emit(property, null)
     propString.emit(property, null)
+    if (property == "time-pos") cachedTimelinePositionSeconds = null
     propDouble.emit(property, null)
     propFloat.emit(property, null)
     propLong.emit(property, null)
@@ -3744,6 +3830,7 @@ object PlaybackSession : MPVLib.EventObserver {
       propFloat.emit(property, null)
       return
     }
+    if (property == "time-pos") cachedTimelinePositionSeconds = value
     propDouble.emit(property, value)
     propFloat.emit(property, value.toFloat())
     observerSnapshot().forEach { observer -> val _ = runCatching { observer.eventProperty(property, value) } }
@@ -4077,6 +4164,7 @@ object PlaybackSession : MPVLib.EventObserver {
     property in TIMELINE_PROPERTIES && _state.value.phase == PlaybackPhase.LOADING
 
   private fun clearTimelinePropertiesLocked() {
+    cachedTimelinePositionSeconds = null
     TIMELINE_PROPERTIES.forEach { property ->
       propInt.emit(property, null)
       propLong.emit(property, null)
@@ -4088,6 +4176,7 @@ object PlaybackSession : MPVLib.EventObserver {
   private fun publishTimelinePropertiesLocked() {
     TIMELINE_PROPERTIES.forEach { property ->
       val value = MPVLib.getPropertyDouble(property)
+      if (property == "time-pos") cachedTimelinePositionSeconds = value
       propInt.emit(property, value?.toInt())
       propLong.emit(property, value?.toLong())
       propDouble.emit(property, value)
@@ -4336,7 +4425,9 @@ object PlaybackSession : MPVLib.EventObserver {
   ) {
     val transform =
       ambientVideoTransform ?: if (ambientActive) {
-        ambientTransformProperties.associateWith { MPVLib.getPropertyDouble(it) ?: 0.0 }.toMutableMap()
+        ConcurrentHashMap<String, Double>().apply {
+          ambientTransformProperties.forEach { put(it, MPVLib.getPropertyDouble(it) ?: 0.0) }
+        }
       } else {
         null
       }
@@ -4761,23 +4852,47 @@ object PlaybackSession : MPVLib.EventObserver {
       block()
     }
 
+  private inline fun <T> withCoreReadLock(
+    default: T,
+    block: () -> T,
+  ): T {
+    val lock = coreLifecycleLock.readLock()
+    lock.lock()
+    return try {
+      if (!nativeCoreReady) default else block()
+    } finally {
+      lock.unlock()
+    }
+  }
+
   private fun <T> readProperty(
     property: String,
     read: () -> T?,
   ): T? {
-    if (Looper.myLooper() != Looper.getMainLooper() || nativeLock.isHeldByCurrentThread) {
-      return withReadyCore(null, read)
+    if (!isMainThread() || nativeLock.isHeldByCurrentThread) {
+      return withCoreReadLock(null, read)
     }
     stalledMainThreadRead.get()?.let { stalled ->
       if (!stalled.isDone) return null
       stalledMainThreadRead.compareAndSet(stalled, null)
     }
-    val future = mainThreadReadExecutor.submit(Callable { withReadyCore(null, read) })
+    if (SystemClock.elapsedRealtime() < mainThreadReadStalledUntilMs.get()) return null
+    val future = mainThreadReadExecutor.submit(Callable { withCoreReadLock(null, read) })
     return try {
       future.get(MAIN_THREAD_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
     } catch (_: TimeoutException) {
       stalledMainThreadRead.set(future)
+      mainThreadReadStalledUntilMs.set(
+        SystemClock.elapsedRealtime() + MAIN_THREAD_READ_STALL_COOLDOWN_MS,
+      )
       Log.w(TAG, "mpv did not answer '$property' within ${MAIN_THREAD_READ_TIMEOUT_MS}ms; skipping main-thread read")
+      null
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
+      stalledMainThreadRead.set(future)
+      mainThreadReadStalledUntilMs.set(
+        SystemClock.elapsedRealtime() + MAIN_THREAD_READ_STALL_COOLDOWN_MS,
+      )
       null
     } catch (e: ExecutionException) {
       throw e.cause ?: e

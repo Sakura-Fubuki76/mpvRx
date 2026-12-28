@@ -4490,7 +4490,10 @@ class PlayerActivity :
    * @param intent The intent containing the file URI
    * @return The resolved file path, or null if not found
    */
-  private fun parsePathFromIntent(intent: Intent): String? =
+  private fun parsePathFromIntent(
+    intent: Intent,
+    deferContentOpen: Boolean = false,
+  ): String? =
     intent
       .getStringExtra("local_media_path")
       ?.takeIf { path -> File(path).canRead() }
@@ -4498,8 +4501,8 @@ class PlayerActivity :
         // A value returned here is retained in PlaybackItem. Never detach an fd at this stage:
         // fd:// handles are consumed by their first mpv load and cannot survive replay/reopen.
         // PlaybackSession opens one fresh descriptor immediately before every actual load.
-        Intent.ACTION_VIEW -> intent.data?.resolveUri(this, allowFdFallback = false)
-        Intent.ACTION_SEND -> parsePathFromSendIntent(intent)
+        Intent.ACTION_VIEW -> intent.data?.resolvePlaybackIntentUri(deferContentOpen)
+        Intent.ACTION_SEND -> parsePathFromSendIntent(intent, deferContentOpen)
         else -> intent.getStringExtra("uri")
       }
 
@@ -4511,7 +4514,10 @@ class PlayerActivity :
    * @param intent The SEND intent
    * @return The resolved file path, or null if not found
    */
-  private fun parsePathFromSendIntent(intent: Intent): String? =
+  private fun parsePathFromSendIntent(
+    intent: Intent,
+    deferContentOpen: Boolean,
+  ): String? =
     if (intent.hasExtra(Intent.EXTRA_STREAM)) {
       val uri =
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -4520,9 +4526,16 @@ class PlayerActivity :
           @Suppress("DEPRECATION")
           intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         }
-      uri?.resolveUri(this@PlayerActivity, allowFdFallback = false)
+      uri?.resolvePlaybackIntentUri(deferContentOpen)
     } else {
-      extractSharedTextUri(intent)?.resolveUri(this, allowFdFallback = false)
+      extractSharedTextUri(intent)?.resolvePlaybackIntentUri(deferContentOpen)
+    }
+
+  private fun Uri.resolvePlaybackIntentUri(deferContentOpen: Boolean): String? =
+    if (deferContentOpen && scheme == "content") {
+      toString()
+    } else {
+      resolveUri(this@PlayerActivity, allowFdFallback = false)
     }
 
   private fun extractSharedTextUri(intent: Intent): Uri? =
@@ -4808,19 +4821,16 @@ class PlayerActivity :
       ?.takeIf { source -> isTorrentSource(source, intent.type) }
       ?.let { return it }
 
-    val uri = parsePathFromIntent(intent)
+    val uri = parsePathFromIntent(intent, deferContentOpen = true)
     if (uri == null) {
       Log.e(TAG, "Unable to resolve playable media URI: ${extractUriFromIntent(intent)}")
       viewModel.onVideoLoadCompleted()
       viewModel.showToast(getString(R.string.toast_playback_load_failed))
       return null
     }
-    return if (uri.startsWith("content://")) {
-      // Preserve a reusable queue URI; never store a one-shot file descriptor.
-      uri.toUri().openContentFd(this, allowFdFallback = false) ?: uri
-    } else {
-      uri
-    }
+    // PlaybackSession opens content URIs on the playback worker. Keep the reusable
+    // URI here so an app launch never waits for the document provider on main.
+    return uri
   }
 
   /**
@@ -8646,7 +8656,7 @@ class PlayerActivity :
 
     val uri = playlist[index]
     intent.removeExtra("position")
-    val playableUri = uri.openContentFd(this, allowFdFallback = false) ?: uri.toString()
+    val playableUri = uri.toString()
     currentPlayableUri = playableUri
     val persistedNetworkReference = NetworkPlaybackUri.parse(uri.toString())
     val networkFilePath =
